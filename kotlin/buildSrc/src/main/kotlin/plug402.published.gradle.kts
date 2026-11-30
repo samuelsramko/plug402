@@ -1,6 +1,7 @@
 // A library module that is published to Maven Central (io.github.samuelsramko:<module>).
 // Publishing itself (Central Portal upload, signing) is not configured yet: this sets up the
-// publication, POM metadata and the sources/javadoc jars Central requires, nothing more.
+// publication, POM metadata and the sources/javadoc jars Central requires, nothing more. When we
+// publish, this moves to the vanniktech gradle-maven-publish-plugin (com.vanniktech.maven.publish).
 
 plugins {
     id("plug402.kotlin-base")

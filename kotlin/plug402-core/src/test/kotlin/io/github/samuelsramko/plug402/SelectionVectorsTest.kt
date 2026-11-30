@@ -104,9 +104,8 @@ class SelectionVectorsTest {
             Triple(e["index"]!!.jsonPrimitive.int, e["decision"]!!.jsonPrimitive.content, e["reason"]!!.jsonPrimitive.content)
         }
         fun List<EntryDecision>.triples() = map { Triple(it.index, it.decision.code, it.reason.code) }
-        assertEquals(expectedEntries, client.decide(pr).triples(), "entries")
-
         val url = case["origin"]!!.jsonPrimitive.content + "/premium?q=1"
+        assertEquals(expectedEntries, client.decide(url, pr).triples(), "entries")
         when (expected["outcome"]!!.jsonPrimitive.content) {
             "pay" -> {
                 val paid = expected["paid"]!!.jsonObject

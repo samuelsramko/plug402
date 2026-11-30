@@ -6,7 +6,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class X402HttpTest {
     // The PAYMENT-REQUIRED example from specs/transports-v2/http.md.
@@ -51,6 +53,26 @@ class X402HttpTest {
         assertFailsWith<X402ProtocolException> { X402Http.parsePaymentRequired({ "%%%" }, { null }) }
         val v1InHeader = X402Http.encodeHeader(Json.parseToJsonElement("""{"x402Version":1,"accepts":[]}"""))
         assertFailsWith<X402ProtocolException> { X402Http.parsePaymentRequired({ v1InHeader }, { null }) }
+    }
+
+    @Test
+    fun `no x402 data is null, a malformed PAYMENT-REQUIRED is an error`() {
+        assertNull(X402Http.parsePaymentRequiredOrNull({ null }, { null }))
+        assertNull(X402Http.parsePaymentRequiredOrNull({ null }, { "<html>pay</html>" }))
+        assertNull(X402Http.parsePaymentRequiredOrNull({ null }, { """{"error":"pay"}""" }))
+        assertFailsWith<X402ProtocolException> { X402Http.parsePaymentRequiredOrNull({ "%%%" }, { null }) }
+        assertFailsWith<X402ProtocolException> { X402Http.parsePaymentRequiredOrNull({ "e30=" }, { null }) } // {}
+        assertFailsWith<X402ProtocolException> { X402Http.parsePaymentRequiredOrNull({ null }, { """{"x402Version":1}""" }) }
+    }
+
+    @Test
+    fun `insecure origins`() {
+        assertTrue(X402Http.isInsecureOrigin("http://api.example.com/x"))
+        assertTrue(X402Http.isInsecureOrigin("http://127.0.0.2/x"))
+        assertFalse(X402Http.isInsecureOrigin("https://api.example.com/x"))
+        assertFalse(X402Http.isInsecureOrigin("http://LOCALHOST:8080/x"))
+        assertFalse(X402Http.isInsecureOrigin("http://127.0.0.1/x"))
+        assertFalse(X402Http.isInsecureOrigin("http://[::1]:8080/x"))
     }
 
     @Test

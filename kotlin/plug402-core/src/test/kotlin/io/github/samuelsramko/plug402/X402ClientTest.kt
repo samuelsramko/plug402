@@ -174,7 +174,45 @@ class X402ClientTest {
         assertEquals(ReceiptStatus.PENDING, pending.status)
         assertEquals("0xdef", pending.transaction)
 
-        assertEquals(listOf(ReceiptStatus.SETTLED, ReceiptStatus.FAILED, ReceiptStatus.FAILED, ReceiptStatus.PENDING), c.ledger.receipts().map { it.status })
+        // money moved: settled whatever the HTTP status (spec 3.3)
+        val settledOn500 = c.completePayment(pay(), 500, settle("""{"success":true,"transaction":"0x123","network":"eip155:84532"}"""))
+        assertEquals(ReceiptStatus.SETTLED, settledOn500.status)
+
+        assertEquals(
+            listOf(ReceiptStatus.SETTLED, ReceiptStatus.FAILED, ReceiptStatus.FAILED, ReceiptStatus.PENDING, ReceiptStatus.SETTLED),
+            c.ledger.receipts().map { it.status },
+        )
+    }
+
+    @Test
+    fun `plain http to a remote host is refused unless the policy allows it`() {
+        val signer = CountingSigner()
+        val e = assertFailsWith<PaymentDenied> {
+            client(signer).preparePayment("http://api.example.com/x", required(entry("1"), entry("2")))
+        }
+        assertEquals(listOf(Reason.INSECURE_ORIGIN, Reason.INSECURE_ORIGIN), e.entries.map { it.reason })
+        assertEquals(0, signer.calls.get())
+        // loopback hosts are fine over http
+        for (url in listOf("http://localhost:8080/x", "http://127.0.0.1/x", "http://[::1]:9000/x")) {
+            assertEquals(Decision.ALLOW, client().decide(url, required(entry("1"))).single().decision, url)
+        }
+        val allowHttp = SpendPolicy(policy.networks, policy.limits, allowHttp = true)
+        val c = x402Client(allowHttp) {
+            evmSigner(signer)
+            clock(fixedClock)
+        }
+        c.preparePayment("http://api.example.com/x", required(entry("1")))
+        assertEquals(1, signer.calls.get())
+    }
+
+    @Test
+    fun `transfer methods and payment flows outside v0_1 are unsupported, with a detail`() {
+        val permit2 = """{"scheme":"exact","network":"eip155:84532","amount":"1","asset":"$usdc",
+            "payTo":"0x1111111111111111111111111111111111111111","maxTimeoutSeconds":60,
+            "extra":{"name":"USDC","version":"2","assetTransferMethod":"permit2"}}"""
+        val e = assertFailsWith<PaymentDenied> { client().preparePayment("https://a.example", required(permit2)) }
+        assertEquals(Reason.UNSUPPORTED, e.entries.single().reason)
+        assertTrue(e.entries.single().detail!!.contains("permit2"))
     }
 
     @Test

@@ -2,13 +2,11 @@ package io.github.samuelsramko.plug402
 
 import io.github.samuelsramko.plug402.evm.ExactEvm
 import io.github.samuelsramko.plug402.internal.Hex
-import io.github.samuelsramko.plug402.internal.isAbsentOrNull
 import io.github.samuelsramko.plug402.svm.ExactSvm
 import io.github.samuelsramko.plug402.svm.KnownMints
 import io.github.samuelsramko.plug402.svm.MintInfo
 import io.github.samuelsramko.plug402.svm.SolanaRpc
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import java.security.SecureRandom
 import java.time.Clock
 import java.time.Instant
@@ -52,13 +50,22 @@ public class X402Client private constructor(builder: Builder) {
     private val random: SecureRandom = builder.random
     private val lock = Any()
 
-    /** Decides every entry of [paymentRequired] against the policy and the ledger, without paying. */
+    /**
+     * Decides every entry of a 402 from [requestUrl] against the policy and the ledger, without
+     * paying (spec 3.2 steps 0 and 1).
+     */
+    public fun decide(requestUrl: String, paymentRequired: PaymentRequired): List<EntryDecision> =
+        synchronized(lock) { decideAll(requestUrl, paymentRequired.requirements, ledger.receipts(), clock.instant()) }
+
+    /** [decide] for a request over HTTPS (or to a loopback host). */
     public fun decide(paymentRequired: PaymentRequired): List<EntryDecision> =
-        synchronized(lock) { decideAll(paymentRequired.requirements, ledger.receipts(), clock.instant()) }
+        decide("https://localhost/", paymentRequired)
 
     /**
      * Chooses and signs a payment for a 402 response from [requestUrl] (spec 3.2): the first
-     * entry decided `allow`; else the first `ask` entry if the approval callback approves it.
+     * entry decided `allow`; else the first `ask` entry if the approval callback approves it (and
+     * it is still within limits when decided again). Over plain `http:` to a non-loopback host,
+     * every entry is denied with `insecure-origin` unless the policy sets `allowHttp`.
      *
      * @throws PaymentDenied when nothing can be paid (nothing was signed).
      * @throws PaymentSigningException when building or signing failed (the receipt is `failed`).
@@ -71,7 +78,7 @@ public class X402Client private constructor(builder: Builder) {
         val decisions: List<EntryDecision>
         synchronized(lock) {
             val now = clock.instant()
-            decisions = decideAll(requirements, ledger.receipts(), now)
+            decisions = decideAll(requestUrl, requirements, ledger.receipts(), now)
             decisions.firstOrNull { it.decision == Decision.ALLOW }?.let { allow ->
                 chosen = allow
                 receipt = newReceipt(requirements[allow.index], origin, Decision.ALLOW, ApprovedBy.POLICY, now)
@@ -149,24 +156,35 @@ public class X402Client private constructor(builder: Builder) {
         return updated
     }
 
-    private fun decideAll(requirements: List<PaymentRequirements>, receipts: List<Receipt>, now: Instant): List<EntryDecision> =
-        requirements.mapIndexed { i, r -> decideOne(i, r, receipts, now) }
+    private fun decideAll(requestUrl: String, requirements: List<PaymentRequirements>, receipts: List<Receipt>, now: Instant): List<EntryDecision> {
+        // Spec 3.2 step 0: never pay over plain http to a remote host unless the policy allows it.
+        if (!policy.allowHttp && X402Http.isInsecureOrigin(requestUrl)) {
+            return requirements.indices.map { EntryDecision(it, Decision.DENY, Reason.INSECURE_ORIGIN) }
+        }
+        return requirements.mapIndexed { i, r -> decideOne(i, r, receipts, now) }
+    }
 
+    /**
+     * Spec 3.2 step 1. The policy runs first (so an entry outside the policy keeps its policy
+     * reason, as `selection.json` expects); an entry it would allow or ask about but this client
+     * cannot pay becomes `unsupported`.
+     */
     private fun decideOne(index: Int, r: PaymentRequirements, receipts: List<Receipt>, now: Instant): EntryDecision {
         val state = LedgerState.of(receipts, r.network, r.asset, now)
         val decision = policy.decide(r, state)
+        if (decision.reason == Reason.UNSUPPORTED) {
+            return EntryDecision(index, Decision.DENY, Reason.UNSUPPORTED, unsupportedReason(r))
+        }
         if (decision.decision != Decision.DENY) {
             unsupportedReason(r)?.let { return EntryDecision(index, Decision.DENY, Reason.UNSUPPORTED, it) }
         }
         return EntryDecision(index, decision.decision, decision.reason)
     }
 
-    /** Why this client cannot pay [r] (signer, scheme fields), or null. */
+    /** Why this client cannot pay [r] (transfer method, payment flow, signer, scheme fields), or null. */
     public fun unsupportedReason(r: PaymentRequirements): String? {
-        val flow = r.extra?.get("paymentFlow")
-        if (!flow.isAbsentOrNull()) {
-            val name = (flow as? JsonPrimitive)?.takeIf { it.isString }?.content
-            if (name !in RECOGNIZED_FLOWS) return "paymentFlow $flow is not recognized"
+        if (SpendPolicy.outsideV01(r.extra)) {
+            return "assetTransferMethod ${r.extra?.get("assetTransferMethod")} / paymentFlow ${r.extra?.get("paymentFlow")} is not supported in v0.1"
         }
         return when {
             Networks.isEvm(r.network) -> if (evmSigner == null) "no EVM signer configured" else ExactEvm.unsupportedReason(r)
@@ -264,7 +282,6 @@ public class X402Client private constructor(builder: Builder) {
         /** The `errorReason` of a settlement that was broadcast but not confirmed (x402 spec 9). */
         public const val SETTLEMENT_PENDING: String = "settlement_pending"
 
-        private val RECOGNIZED_FLOWS = setOf("authorization", "upfront", "escrow")
 
         @JvmStatic
         public fun builder(policy: SpendPolicy): Builder = Builder(policy)

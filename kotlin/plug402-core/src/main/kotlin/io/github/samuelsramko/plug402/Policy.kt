@@ -1,7 +1,9 @@
 package io.github.samuelsramko.plug402
 
 import io.github.samuelsramko.plug402.internal.PlugJson
+import io.github.samuelsramko.plug402.internal.isAbsentOrNull
 import io.github.samuelsramko.plug402.internal.parseAmount
+import io.github.samuelsramko.plug402.internal.string
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.Serializable
@@ -10,6 +12,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.math.BigInteger
@@ -32,10 +35,19 @@ public enum class Decision(public val code: String) {
     override fun toString(): String = code
 }
 
-/** Reason codes of spec 3.1, plus [UNSUPPORTED] for options this client cannot pay. */
+/** Reason codes of spec 3.1 and 3.2. */
 public enum class Reason(public val code: String) {
+    /** Spec 3.2 step 0: a non-loopback `http:` origin and the policy does not set `allowHttp`. */
+    INSECURE_ORIGIN("insecure-origin"),
     INVALID_REQUIREMENT("invalid-requirement"),
     SCHEME_NOT_ALLOWED("scheme-not-allowed"),
+
+    /**
+     * Spec 3.1 step 1a (a transfer method other than EIP-3009, an unknown `paymentFlow`) and
+     * spec 3.2 step 1: an option this client cannot pay (no signer for its chain, scheme fields it
+     * cannot build a payment from, no Solana transaction version 0).
+     */
+    UNSUPPORTED("unsupported"),
     NETWORK_NOT_ALLOWED("network-not-allowed"),
     PAYTO_NOT_ALLOWED("payto-not-allowed"),
     NO_LIMIT("no-limit"),
@@ -44,13 +56,6 @@ public enum class Reason(public val code: String) {
     RATE_LIMITED("rate-limited"),
     NEEDS_APPROVAL("needs-approval"),
     WITHIN_POLICY("within-policy"),
-
-    /**
-     * Not a spec 3.1 code. The policy would allow (or ask for) the option, but this client cannot
-     * pay it: no signer for its network, a scheme other than `exact`, a transfer method other than
-     * EIP-3009, an unrecognized `paymentFlow`, or scheme fields it cannot build a payment from.
-     */
-    UNSUPPORTED("unsupported"),
     ;
 
     override fun toString(): String = code
@@ -135,6 +140,8 @@ public class SpendPolicy(
     /** Null means any recipient; a list is an allowlist. */
     public val payTo: List<String>? = null,
     public val maxPaymentsPerMinute: Int? = null,
+    /** Allow paying for non-loopback `http:` origins (spec 3.2 step 0). */
+    public val allowHttp: Boolean = false,
 ) {
     init {
         if (networks.any { it.length < 3 }) throw InvalidPolicyException("a network id is shorter than 3 characters")
@@ -153,17 +160,19 @@ public class SpendPolicy(
         val payTo = requirement.payTo
         val asset = requirement.asset
         val amount = requirement.amount
-        // 0. missing fields or an invalid amount
-        if (scheme == null || requirement.rawNetwork == null || asset == null || payTo == null || amount == null) {
+        // 0. missing (or empty, or mistyped) fields, an invalid amount, no positive maxTimeoutSeconds
+        if (!requirement.isWellFormed || scheme == null || asset == null || payTo == null || amount == null) {
             return PolicyDecision.deny(Reason.INVALID_REQUIREMENT)
         }
         // 1. scheme
         if (scheme !in schemes) return PolicyDecision.deny(Reason.SCHEME_NOT_ALLOWED)
+        // 1a. a transfer method or payment flow outside v0.1
+        if (outsideV01(requirement.extra)) return PolicyDecision.deny(Reason.UNSUPPORTED)
         // 2. network (an unsupported v1 name has no CAIP-2 id)
         val network = requirement.network
         if (network == null || network !in networks) return PolicyDecision.deny(Reason.NETWORK_NOT_ALLOWED)
-        // 3. recipient allowlist
-        if (this.payTo != null && this.payTo.none { Networks.sameAddress(network, it, payTo) }) {
+        // 3. recipient allowlist, for payTo and every split recipient
+        if (!recipientsAllowed(network, payTo, requirement.extra)) {
             return PolicyDecision.deny(Reason.PAYTO_NOT_ALLOWED)
         }
         // 4. a limit rule must cover the payment
@@ -186,11 +195,38 @@ public class SpendPolicy(
         return PolicyDecision(Decision.ALLOW, Reason.WITHIN_POLICY)
     }
 
+    /** Every recipient is in the allowlist: `payTo` and each `extra.splits[].payTo` (fail closed on a malformed split). */
+    private fun recipientsAllowed(network: String, payTo: String, extra: JsonObject?): Boolean {
+        val allow = this.payTo ?: return true
+        fun allowed(address: String) = allow.any { Networks.sameAddress(network, it, address) }
+        if (!allowed(payTo)) return false
+        val splits = extra?.get("splits")
+        if (splits.isAbsentOrNull()) return true
+        val arr = splits as? JsonArray ?: return false
+        return arr.all { split -> (split as? JsonObject)?.string("payTo")?.let(::allowed) ?: false }
+    }
+
     override fun toString(): String =
-        "SpendPolicy(networks=$networks, schemes=$schemes, payTo=$payTo, limits=$limits, maxPaymentsPerMinute=$maxPaymentsPerMinute)"
+        "SpendPolicy(networks=$networks, schemes=$schemes, payTo=$payTo, limits=$limits, " +
+            "maxPaymentsPerMinute=$maxPaymentsPerMinute, allowHttp=$allowHttp)"
 
     public companion object {
-        private val TOP_KEYS = setOf("version", "networks", "schemes", "payTo", "limits", "maxPaymentsPerMinute")
+        /** Payment flows of x402 v2 section 6.1; clients must not pay any other. */
+        @JvmField
+        public val PAYMENT_FLOWS: Set<String> = setOf("authorization", "upfront", "escrow")
+
+        /** True when `extra.assetTransferMethod` is not EIP-3009 or `extra.paymentFlow` is unknown (spec 3.1 step 1a). */
+        @JvmStatic
+        public fun outsideV01(extra: JsonObject?): Boolean {
+            if (extra == null) return false
+            val method = extra["assetTransferMethod"]
+            if (!method.isAbsentOrNull() && (method as? JsonPrimitive)?.takeIf { it.isString }?.content != "eip3009") return true
+            val flow = extra["paymentFlow"]
+            if (!flow.isAbsentOrNull() && (flow as? JsonPrimitive)?.takeIf { it.isString }?.content !in PAYMENT_FLOWS) return true
+            return false
+        }
+
+        private val TOP_KEYS = setOf("version", "networks", "schemes", "payTo", "limits", "maxPaymentsPerMinute", "allowHttp")
         private val LIMIT_KEYS = setOf("network", "asset", "maxPerRequest", "maxPerDay", "askAbove")
 
         /** Parses and validates a policy JSON document. */
@@ -230,7 +266,15 @@ public class SpendPolicy(
                 }
                 else -> throw InvalidPolicyException("maxPaymentsPerMinute must be an integer >= 1")
             }
-            return SpendPolicy(networks = networks, limits = limits, schemes = schemes, payTo = payTo, maxPaymentsPerMinute = rate)
+            val allowHttp = when (val h = obj["allowHttp"]) {
+                null -> false
+                is JsonPrimitive -> if (h.isString) null else h.booleanOrNull
+                else -> null
+            } ?: throw InvalidPolicyException("allowHttp must be a boolean")
+            return SpendPolicy(
+                networks = networks, limits = limits, schemes = schemes, payTo = payTo,
+                maxPaymentsPerMinute = rate, allowHttp = allowHttp,
+            )
         }
 
         /** Reads a policy file (UTF-8 JSON). */

@@ -83,9 +83,13 @@ public class PaymentRequirements(
     public val maxTimeoutSeconds: Long? = raw.nonNegativeLong("maxTimeoutSeconds")
     public val extra: JsonObject? = raw.obj("extra")
 
-    /** True when the entry has every field the policy needs (spec 3.1 step 0). */
+    /**
+     * True when the entry has every field spec 3.1 step 0 requires: non-empty `scheme`, `network`,
+     * `asset` and `payTo` strings, a valid amount string and a positive integer `maxTimeoutSeconds`.
+     */
     public val isWellFormed: Boolean
-        get() = scheme != null && rawNetwork != null && asset != null && payTo != null && amount != null
+        get() = scheme != null && rawNetwork != null && asset != null && payTo != null && amount != null &&
+            maxTimeoutSeconds != null && maxTimeoutSeconds > 0
 
     override fun toString(): String =
         "PaymentRequirements(v$x402Version, $scheme, $rawNetwork, amount=$amountString, asset=$asset, payTo=$payTo)"

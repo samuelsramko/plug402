@@ -13,6 +13,7 @@ import io.github.samuelsramko.plug402.ReceiptStatus
 import io.github.samuelsramko.plug402.SolanaSigner
 import io.github.samuelsramko.plug402.SpendPolicy
 import io.github.samuelsramko.plug402.X402Client
+import io.github.samuelsramko.plug402.X402ProtocolException
 import io.github.samuelsramko.plug402.evm.Eip712TypedData
 import io.github.samuelsramko.plug402.sol4k.Sol4kSolanaSigner
 import io.github.samuelsramko.plug402.testkit.FixedSolanaRpc
@@ -249,6 +250,18 @@ class X402InterceptorTest {
         val preset = Request.Builder().url(server.url("/")).header("PAYMENT-SIGNATURE", "abc").build()
         http(c).newCall(preset).execute().use { assertEquals(402, it.code) }
         assertEquals(2, server.requestCount)
+        assertTrue(c.ledger.receipts().isEmpty())
+    }
+
+    @Test
+    fun `a malformed PAYMENT-REQUIRED is an error`() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse.Builder().code(402).addHeader("PAYMENT-REQUIRED", "not base64 json").body("{}").build())
+        server.start()
+        servers += server
+        val c = client()
+        assertFailsWith<X402ProtocolException> { get(http(c), server.url("/")) }
+        assertEquals(0, evm.calls.get())
         assertTrue(c.ledger.receipts().isEmpty())
     }
 }

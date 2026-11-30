@@ -46,6 +46,16 @@ class PolicyParsingTest {
     fun `defaults schemes to exact`() {
         val p = SpendPolicy.fromJson("""{"version":1,"networks":["eip155:1"],"limits":[]}""")
         assertEquals(listOf("exact"), p.schemes)
+        assertEquals(false, p.allowHttp)
+    }
+
+    @Test
+    fun `allowHttp is an optional boolean`() {
+        assertEquals(true, SpendPolicy.fromJson("""{"version":1,"networks":[],"limits":[],"allowHttp":true}""").allowHttp)
+        assertEquals(false, SpendPolicy.fromJson("""{"version":1,"networks":[],"limits":[],"allowHttp":false}""").allowHttp)
+        for (v in listOf("\"true\"", "1", "null", "[]")) {
+            assertFailsWith<InvalidPolicyException>(v) { SpendPolicy.fromJson("""{"version":1,"networks":[],"limits":[],"allowHttp":$v}""") }
+        }
     }
 
     @Test

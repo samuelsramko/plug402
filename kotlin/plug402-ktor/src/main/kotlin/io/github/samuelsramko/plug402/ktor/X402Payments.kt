@@ -32,8 +32,9 @@ public class X402PaymentsConfig {
  * or `X-PAYMENT` (v1). The receipt is written `pending` first and updated from the settlement
  * response. A second 402 throws [PaymentRejected]; a refusal throws [PaymentDenied]. Signing,
  * approval and ledger writes run on [Dispatchers.IO]. A request that already carries a payment
- * header, and a 402 that is not an x402 challenge, pass through unchanged. The request body is
- * sent twice, so it must be repeatable (not a one-shot channel).
+ * header, and a 402 without x402 data, pass through unchanged; a malformed `PAYMENT-REQUIRED`
+ * throws [X402ProtocolException]. The request body is sent twice, so it must be repeatable (not a
+ * one-shot channel).
  */
 public val X402Payments: ClientPlugin<X402PaymentsConfig> = createClientPlugin("X402Payments", ::X402PaymentsConfig) {
     val x402 = requireNotNull(pluginConfig.client) { "install(X402Payments) { client = ... } is required" }
@@ -47,11 +48,9 @@ public val X402Payments: ClientPlugin<X402PaymentsConfig> = createClientPlugin("
 
         val headers = call.response.headers
         val body = if (headers[X402Http.PAYMENT_REQUIRED].isNullOrBlank()) call.response.bodyAsText() else null
-        val paymentRequired = try {
-            X402Http.parsePaymentRequired({ headers[it] }, { body })
-        } catch (e: X402ProtocolException) {
-            return@on call // a 402 that is not an x402 challenge goes to the caller unchanged
-        }
+        // A malformed PAYMENT-REQUIRED throws X402ProtocolException (spec 2); a 402 without x402
+        // data goes to the caller unchanged.
+        val paymentRequired = X402Http.parsePaymentRequiredOrNull({ headers[it] }, { body }) ?: return@on call
         val requestUrl = request.url.buildString()
         val prepared = withContext(Dispatchers.IO) { x402.preparePayment(requestUrl, paymentRequired) }
         request.headers.set(prepared.headerName, prepared.headerValue)

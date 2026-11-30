@@ -22,8 +22,8 @@ import java.io.IOException
  * Both are [IOException]s, as OkHttp expects from interceptors.
  *
  * A request that already carries a payment header is passed through untouched, and so is a 402
- * that is not an x402 challenge. A request whose body is one-shot cannot be retried and fails
- * before anything is signed.
+ * without x402 data; a malformed `PAYMENT-REQUIRED` throws [X402ProtocolException]. A request whose
+ * body is one-shot cannot be retried and fails before anything is signed.
  */
 public class X402Interceptor(private val client: X402Client) : Interceptor {
     @Throws(IOException::class)
@@ -36,13 +36,14 @@ public class X402Interceptor(private val client: X402Client) : Interceptor {
         if (response.code != 402) return response
 
         val paymentRequired = try {
-            X402Http.parsePaymentRequired(
+            X402Http.parsePaymentRequiredOrNull(
                 header = { response.header(it) },
                 body = { response.peekBody(X402Http.MAX_BODY_BYTES).string() },
             )
         } catch (e: X402ProtocolException) {
-            return response // a 402 that is not an x402 challenge goes to the caller unchanged
-        }
+            response.close()
+            throw e // a malformed PAYMENT-REQUIRED is an error (spec 2)
+        } ?: return response // a 402 without x402 data goes to the caller unchanged
         response.close()
         if (request.body?.isOneShot() == true) {
             throw X402Exception("the request body is one-shot and cannot be sent again with a payment")

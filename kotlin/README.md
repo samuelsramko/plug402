@@ -37,9 +37,9 @@ dependencies {
 ```
 
 Requirements: JVM 11+ (core, okhttp, ktor, sol4k are compiled to Java 11 bytecode against the JDK 11
-API); `plug402-web3j` needs Java 17 because web3j 4.12+ does. Kotlin 2.2+ in consuming projects.
-Android: minSdk 26 (it uses `java.time`, `java.nio.file` and `java.util.Base64`), or core library
-desugaring.
+API); `plug402-web3j` needs Java 17 because web3j 4.12+ does (on Android: AGP 8+). Kotlin 2.2+ in
+consuming projects. Android: minSdk 26 (it uses `java.time`, `java.nio.file` and
+`java.util.Base64`), or core library desugaring.
 
 ## OkHttp (and Retrofit) with web3j
 
@@ -86,12 +86,15 @@ and to skip creating a recipient's token account that already exists.
 
 ## What happens on a 402
 
-1. Read the requirements: v2 `PAYMENT-REQUIRED` header (base64 JSON) or a v1 JSON body. A 402 that
-   is neither goes back to the caller unchanged.
+1. Read the requirements: v2 `PAYMENT-REQUIRED` header (base64 JSON) or a v1 JSON body. A 402
+   without x402 data goes back to the caller unchanged; a malformed `PAYMENT-REQUIRED` throws
+   `X402ProtocolException`.
 2. Decide **every** `accepts` entry against the policy and the ledger, in the server's order
-   ([spec 3.1/3.2](../spec/README.md#3-spend-policy)). Pay the first `allow`; if there is none,
-   ask the approval callback about the first `ask`. Otherwise throw `PaymentDenied` with each
-   entry's index and reason. **Nothing is signed before the policy allows it.**
+   ([spec 3.1/3.2](../spec/README.md#3-spend-policy)). Over plain `http:` to a host that is not
+   loopback, every entry is denied with `insecure-origin` unless the policy sets `allowHttp`. Pay
+   the first `allow`; if there is none, ask the approval callback about the first `ask`, and pay
+   it if approved and still within limits when decided again. Otherwise throw `PaymentDenied`
+   with each entry's index and reason. **Nothing is signed before the policy allows it.**
 3. Write a `pending` receipt (so concurrent requests count it), then sign:
    - EVM: EIP-712 `TransferWithAuthorization` (EIP-3009), valid from `0` (v2) or `now - 600` (v1)
      until `now + maxTimeoutSeconds`, a random 32-byte nonce.
@@ -101,9 +104,11 @@ and to skip creating a recipient's token account that already exists.
      Memo (`extra.memo` or a random 16-byte hex nonce), signed by the payer only; the fee payer's
      signature slot stays empty for the facilitator.
 4. Retry **once** with `PAYMENT-SIGNATURE` (v2) or `X-PAYMENT` (v1).
-5. Update the receipt from `PAYMENT-RESPONSE` / `X-PAYMENT-RESPONSE`: `settled` (with the
-   transaction) on `success: true`, `failed` on a non-2xx response or `success: false`. A second
-   402 throws `PaymentRejected`; the request is never paid again automatically.
+5. Update the receipt from `PAYMENT-RESPONSE` / `X-PAYMENT-RESPONSE` (spec 3.3): `settled` (with
+   the transaction) on `success: true` whatever the HTTP status; `failed` on `success: false`, a
+   non-2xx response without a settlement response, or a transport error; still `pending` (and
+   counting) on a 2xx without a settlement response or on `errorReason: "settlement_pending"`. A
+   second 402 throws `PaymentRejected`; the request is never paid again automatically.
 
 ## Spend policy
 
@@ -124,18 +129,23 @@ strings and are compared as `BigInteger`.
     { "network": "solana:*", "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
       "maxPerRequest": "100000" }
   ],
-  "maxPaymentsPerMinute": 30
+  "maxPaymentsPerMinute": 30,
+  "allowHttp": false
 }
 ```
 
-`maxPerDay` counts today's (UTC) receipts for the same network and asset that are not `failed`;
-`maxPaymentsPerMinute` counts receipts in the last 60 seconds across everything. Use
-`client.decide(paymentRequired)` for a dry run.
+`maxPerDay` counts today's (UTC) receipts for the same network and asset that are not `failed`
+(per asset, even under a `*` rule); `maxPaymentsPerMinute` counts receipts of the last 60 seconds
+across everything. A `payTo` allowlist covers the primary recipient and every Solana split
+recipient (`extra.splits[].payTo`). An entry without a positive integer `maxTimeoutSeconds` is
+`invalid-requirement`. `allowHttp: true` permits paying for non-loopback `http:` origins. Use
+`client.decide(requestUrl, paymentRequired)` for a dry run.
 
-Besides the spec's reason codes, an entry the policy would allow but this client cannot pay (no
-signer for its network, a scheme other than `exact`, a transfer method other than EIP-3009, an
-unrecognized `paymentFlow`, a Solana `transactionVersions` without `0`, malformed splits) is
-denied with reason `unsupported` and a `detail` text, and the next entry is tried.
+An entry this client cannot pay is denied with reason `unsupported` and a `detail` text, and the
+next entry is tried: a transfer method other than EIP-3009 or an unknown `paymentFlow` (decided by
+the policy, step 1a), no signer for its chain, a Solana `transactionVersions` without `0`,
+malformed splits or scheme fields. The policy runs first, so an entry it refuses keeps the policy's
+reason (an `upto` entry is `scheme-not-allowed`, as in `spec/vectors/selection.json`).
 
 ## Receipts and ledgers
 
@@ -171,7 +181,7 @@ on a background thread, and may block.
 ### Android notes
 
 - Everything except `plug402-web3j` is Java 11 bytecode against the JDK 11 API; minSdk 26.
-  The OkHttp interceptor runs on OkHttp's threads, so a signer may block (for example while a
+  `plug402-web3j` is Java 17 bytecode, which needs Android Gradle Plugin 8+. The OkHttp interceptor runs on OkHttp's threads, so a signer may block (for example while a
   wallet app asks the user); the Ktor plugin calls signer, approval callback and ledger on
   `Dispatchers.IO`.
 - The Android Keystore has no secp256k1 keys. For EVM, use a wallet (WalletConnect,
@@ -194,22 +204,21 @@ on a background thread, and may block.
 All are `IOException`s, as OkHttp and Ktor expect: `PaymentDenied` (nothing payable; per-entry
 index, decision and reason; nothing signed), `PaymentRejected` (the server answered 402 to the
 paid retry), `PaymentSigningException` (building or signing failed; the receipt is `failed`),
-`X402ProtocolException` (an unreadable payment header).
+`X402ProtocolException` (a malformed `PAYMENT-REQUIRED` or v1 body).
 
 ## Limits of v0.1
 
 - `exact` only; EVM transfer method EIP-3009 only (no Permit2, no ERC-7710); no `upto`,
   `batch-settlement`, `auth-capture`; no MCP/A2A transports, no server side.
-- Solana: builds version-0 transactions only (a requirement advertising only version 1 is
-  `unsupported`), no address lookup tables; recipients' token accounts are created only when the
-  server marks them `ataCreationRequired`.
+- Solana: builds version-0 transactions only (the spec requires version 0; version 1 is optional
+  and not built, so a requirement advertising only version 1 is `unsupported`), no address lookup
+  tables; recipients' token accounts are created only when the server marks them
+  `ataCreationRequired`.
 - v1: network names `base`, `base-sepolia`, `solana`, `solana-devnet` only.
-- The `payTo` allowlist applies to the primary recipient; Solana split recipients
-  (`extra.splits`) are not checked against it (see spec 3.1).
-- A 2xx without a settlement header leaves the receipt `pending` (it still counts toward the
-  budget), and so does `errorReason: "settlement_pending"`.
-- `JsonlFileLedger` keeps its state in memory: one ledger per file per process.
-- Not yet published to Maven Central; the POM, sources and javadoc jars are configured.
+- `JsonlFileLedger` keeps its state in memory: one ledger per file per process. A ledger shared
+  across processes is not part of v0.1.
+- Not yet published to Maven Central. The POM, sources and javadoc jars are configured; publishing
+  will use the vanniktech `gradle-maven-publish-plugin`.
 
 ## Development
 

@@ -8,6 +8,7 @@ import io.github.samuelsramko.plug402.PaymentRejected
 import io.github.samuelsramko.plug402.Reason
 import io.github.samuelsramko.plug402.ReceiptStatus
 import io.github.samuelsramko.plug402.X402Client
+import io.github.samuelsramko.plug402.X402ProtocolException
 import io.github.samuelsramko.plug402.evm.Eip712TypedData
 import io.github.samuelsramko.plug402.sol4k.Sol4kSolanaSigner
 import io.github.samuelsramko.plug402.testkit.FixedSolanaRpc
@@ -153,5 +154,24 @@ class X402PaymentsTest {
         assertEquals(402, http.get(url) { header("X-PAYMENT", "abc") }.status.value)
         assertEquals(2, calls)
         assertTrue(c.ledger.receipts().isEmpty())
+    }
+
+    @Test
+    fun `a malformed PAYMENT-REQUIRED is an error`() {
+        val engine = MockEngine { respond("{}", HttpStatusCode.PaymentRequired, headersOf("PAYMENT-REQUIRED", "not base64 json")) }
+        val c = client()
+        val http = HttpClient(engine) { install(X402Payments) { client = c } }
+        assertFailsWith<X402ProtocolException> { runBlocking { http.get(url) } }
+        assertEquals(0, evm.calls.get())
+        assertTrue(c.ledger.receipts().isEmpty())
+    }
+
+    @Test
+    fun `plain http to a remote host is refused`() {
+        val mock = MockX402Server(2, listOf(MockX402Server.evmAccept()))
+        val e = assertFailsWith<PaymentDenied> { runBlocking { http(client(), mock).get("http://api.example.com/premium") } }
+        assertEquals(Reason.INSECURE_ORIGIN, e.entries.single().reason)
+        assertEquals(0, evm.calls.get())
+        assertEquals(0, mock.paidRequests.get())
     }
 }

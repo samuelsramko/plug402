@@ -54,7 +54,18 @@ public object X402Http {
      * else a v1 JSON body (`{ "x402Version": 1, "accepts": [...] }`). [body] is only called for v1.
      */
     @JvmStatic
-    public fun parsePaymentRequired(header: (String) -> String?, body: () -> String?): PaymentRequired {
+    public fun parsePaymentRequired(header: (String) -> String?, body: () -> String?): PaymentRequired =
+        parsePaymentRequiredOrNull(header, body)
+            ?: throw X402ProtocolException("402 without a PAYMENT-REQUIRED header or an x402 v1 body")
+
+    /**
+     * Like [parsePaymentRequired], but returns null for a 402 that carries no x402 data (no
+     * `PAYMENT-REQUIRED` header and no `{ "x402Version": 1, ... }` body): such a response goes back to
+     * the caller unchanged. A present but malformed `PAYMENT-REQUIRED` (or malformed v1 body) still
+     * throws [X402ProtocolException] (spec 2).
+     */
+    @JvmStatic
+    public fun parsePaymentRequiredOrNull(header: (String) -> String?, body: () -> String?): PaymentRequired? {
         val encoded = header(PAYMENT_REQUIRED)
         if (!encoded.isNullOrBlank()) {
             val required = PaymentRequired.fromJson(decodeHeader(encoded))
@@ -63,15 +74,32 @@ public object X402Http {
             }
             return required
         }
-        val text = body() ?: throw X402ProtocolException("402 without a PAYMENT-REQUIRED header or a body")
+        val text = body() ?: return null
         val json = try {
             parseJson(text)
         } catch (e: X402ProtocolException) {
-            throw X402ProtocolException("402 without a PAYMENT-REQUIRED header, and its body is not x402 v1 JSON", e)
+            return null
         }
         val version = ((json as? JsonObject)?.get("x402Version") as? JsonPrimitive)?.content
-        if (version != "1") throw X402ProtocolException("402 without a PAYMENT-REQUIRED header, and its body is not x402 v1")
+        if (version != "1") return null
         return PaymentRequired.fromJson(json)
+    }
+
+    private val LOOPBACK_HOSTS = setOf("localhost", "127.0.0.1", "[::1]", "::1", "[0:0:0:0:0:0:0:1]")
+
+    /**
+     * True for an `http:` URL whose host is not loopback (`localhost`, `127.0.0.1`, `::1`): paying
+     * for it needs `allowHttp` in the policy (spec 3.2 step 0).
+     */
+    @JvmStatic
+    public fun isInsecureOrigin(url: String): Boolean {
+        val uri = try {
+            URI(url)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("not a URL", e)
+        }
+        if (uri.scheme?.lowercase() != "http") return false
+        return uri.host?.lowercase() !in LOOPBACK_HOSTS
     }
 
     /** Reads `PAYMENT-RESPONSE` (or `X-PAYMENT-RESPONSE`); null when absent or unreadable. */
