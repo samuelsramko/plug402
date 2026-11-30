@@ -1,0 +1,443 @@
+"""The plug402 spend policy (spec section 3). Pure Python, no third-party dependencies.
+
+A :class:`Policy` decides one ``PaymentRequirements`` entry at a time
+(:meth:`Policy.decide`, spec 3.1). :func:`evaluate` decides every entry of
+``accepts`` in the server's order and :func:`choose` picks the one to pay
+(spec 3.2). Amounts are arbitrary-precision ``int`` values, never floats.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+__all__ = [
+    "ApprovalRequest",
+    "Approve",
+    "Choice",
+    "Decision",
+    "LimitRule",
+    "Policy",
+    "PolicyError",
+    "Requirement",
+    "State",
+    "V1_NETWORKS",
+    "choose",
+    "evaluate",
+    "normalize_requirement",
+    "parse_amount",
+    "same_address",
+]
+
+#: v1 network names plug402 v0.1 supports, mapped to CAIP-2 (spec section 2).
+V1_NETWORKS: Mapping[str, str] = {
+    "base": "eip155:8453",
+    "base-sepolia": "eip155:84532",
+    "solana": "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp",
+    "solana-devnet": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+}
+
+_AMOUNT = re.compile(r"(0|[1-9][0-9]*)")
+_RULE_NETWORK = re.compile(r"(\*|[-a-z0-9]{3,8}:(\*|[-_a-zA-Z0-9]{1,32}))")
+
+DecisionKind = Literal["allow", "ask", "deny"]
+
+
+class PolicyError(ValueError):
+    """The policy document does not match ``spec/policy.schema.json``."""
+
+
+def parse_amount(value: object) -> int | None:
+    """Parse a spec amount: a decimal string of a non-negative integer, no leading zeros.
+
+    Returns ``None`` for anything else (numbers, ``"1e5"``, ``"010"``, ``" 1"``, ``""``).
+    """
+    if not isinstance(value, str) or _AMOUNT.fullmatch(value) is None:
+        return None
+    return int(value)
+
+
+def _namespace(network: str) -> str:
+    return network.split(":", 1)[0]
+
+
+def same_address(network: str, a: str, b: str) -> bool:
+    """Compare two addresses or asset ids the way the spec does for ``network``.
+
+    EVM (``eip155:*``) compares case-insensitively; every other namespace
+    (Solana included) compares exactly.
+    """
+    if _namespace(network) == "eip155":
+        return a.lower() == b.lower()
+    return a == b
+
+
+# ----------------------------------------------------------------------------
+# Policy document
+# ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LimitRule:
+    """One entry of ``limits`` (spec section 3)."""
+
+    network: str
+    asset: str
+    max_per_request: int
+    max_per_day: int | None = None
+    ask_above: int | None = None
+
+    def matches(self, network: str, asset: str) -> bool:
+        """Whether this rule covers ``network`` + ``asset``."""
+        if self.network != "*" and self.network != network:
+            if not (self.network.endswith(":*") and _namespace(network) == self.network[:-2]):
+                return False
+        return self.asset == "*" or same_address(network, self.asset, asset)
+
+
+_POLICY_KEYS = {"version", "networks", "schemes", "payTo", "limits", "maxPaymentsPerMinute"}
+_RULE_KEYS = {"network", "asset", "maxPerRequest", "maxPerDay", "askAbove"}
+
+
+def _string_list(value: object, name: str, *, min_length: int = 0, unique: bool = False) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise PolicyError(f"{name} must be an array of strings")
+    if any(len(v) < min_length for v in value):
+        raise PolicyError(f"{name} entries must be at least {min_length} characters long")
+    if unique and len(set(value)) != len(value):
+        raise PolicyError(f"{name} entries must be unique")
+    return list(value)
+
+
+def _rule_amount(raw: Mapping[str, Any], key: str, index: int, required: bool) -> int | None:
+    if key not in raw:
+        if required:
+            raise PolicyError(f"limits[{index}].{key} is required")
+        return None
+    value = parse_amount(raw[key])
+    if value is None:
+        raise PolicyError(
+            f"limits[{index}].{key} must be a decimal string of a non-negative integer without leading zeros"
+        )
+    return value
+
+
+@dataclass(frozen=True)
+class Policy:
+    """A validated spend policy (``spec/policy.schema.json``).
+
+    Build one with :meth:`from_dict`, :meth:`from_file`, :meth:`from_json` or
+    :meth:`load`. Default deny: a payment that no limit rule covers is refused.
+    """
+
+    networks: tuple[str, ...]
+    limits: tuple[LimitRule, ...]
+    schemes: tuple[str, ...] = ("exact",)
+    pay_to: tuple[str, ...] | None = None
+    max_payments_per_minute: int | None = None
+    raw: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
+
+    # -- loading ---------------------------------------------------------------
+
+    @classmethod
+    def from_dict(cls, doc: Mapping[str, Any]) -> Policy:
+        """Validate a policy object and build a :class:`Policy`."""
+        if not isinstance(doc, Mapping):
+            raise PolicyError("a policy must be a JSON object")
+        extra = set(doc) - _POLICY_KEYS
+        if extra:
+            raise PolicyError(f"unknown policy field(s): {', '.join(sorted(extra))}")
+        if doc.get("version") != 1 or isinstance(doc.get("version"), bool):
+            raise PolicyError("version must be 1")
+        if "networks" not in doc:
+            raise PolicyError("networks is required")
+        networks = _string_list(doc["networks"], "networks", min_length=3, unique=True)
+
+        schemes: list[str] = ["exact"]
+        if "schemes" in doc:
+            schemes = _string_list(doc["schemes"], "schemes", unique=True)
+
+        pay_to: list[str] | None = None
+        if doc.get("payTo") is not None:
+            pay_to = _string_list(doc["payTo"], "payTo", min_length=1)
+
+        if "limits" not in doc:
+            raise PolicyError("limits is required (it may be empty)")
+        if not isinstance(doc["limits"], list):
+            raise PolicyError("limits must be an array")
+        rules: list[LimitRule] = []
+        for i, raw in enumerate(doc["limits"]):
+            if not isinstance(raw, Mapping):
+                raise PolicyError(f"limits[{i}] must be an object")
+            extra = set(raw) - _RULE_KEYS
+            if extra:
+                raise PolicyError(f"unknown field(s) in limits[{i}]: {', '.join(sorted(extra))}")
+            network = raw.get("network")
+            if not isinstance(network, str) or _RULE_NETWORK.fullmatch(network) is None:
+                raise PolicyError(
+                    f"limits[{i}].network must be a CAIP-2 id, a namespace wildcard "
+                    "such as 'eip155:*', or '*'"
+                )
+            asset = raw.get("asset")
+            if not isinstance(asset, str) or not asset:
+                raise PolicyError(f"limits[{i}].asset must be a non-empty string")
+            rules.append(
+                LimitRule(
+                    network=network,
+                    asset=asset,
+                    max_per_request=_rule_amount(raw, "maxPerRequest", i, True),  # type: ignore[arg-type]
+                    max_per_day=_rule_amount(raw, "maxPerDay", i, False),
+                    ask_above=_rule_amount(raw, "askAbove", i, False),
+                )
+            )
+
+        rate: int | None = None
+        if "maxPaymentsPerMinute" in doc:
+            rate = doc["maxPaymentsPerMinute"]
+            if not isinstance(rate, int) or isinstance(rate, bool) or rate < 1:
+                raise PolicyError("maxPaymentsPerMinute must be an integer >= 1")
+
+        return cls(
+            networks=tuple(networks),
+            limits=tuple(rules),
+            schemes=tuple(schemes),
+            pay_to=None if pay_to is None else tuple(pay_to),
+            max_payments_per_minute=rate,
+            raw=json.loads(json.dumps(doc)),
+        )
+
+    @classmethod
+    def from_json(cls, text: str) -> Policy:
+        """Parse and validate a policy from JSON text."""
+        try:
+            doc = json.loads(text)
+        except json.JSONDecodeError as e:
+            raise PolicyError(f"policy is not valid JSON: {e}") from None
+        return cls.from_dict(doc)
+
+    @classmethod
+    def from_file(cls, path: str | os.PathLike[str]) -> Policy:
+        """Load and validate a policy from a JSON file."""
+        with open(path, encoding="utf-8") as f:
+            return cls.from_json(f.read())
+
+    @classmethod
+    def load(cls, source: Policy | Mapping[str, Any] | str | os.PathLike[str]) -> Policy:
+        """Accept a :class:`Policy`, a policy object, or a path to a JSON file."""
+        if isinstance(source, Policy):
+            return source
+        if isinstance(source, Mapping):
+            return cls.from_dict(source)
+        if isinstance(source, (str, os.PathLike)):
+            return cls.from_file(source)
+        raise TypeError("policy must be a Policy, a dict, or a path to a JSON file")
+
+    def to_dict(self) -> dict[str, Any]:
+        """The policy as a JSON-ready object (as it was loaded)."""
+        return json.loads(json.dumps(self.raw))
+
+    # -- decision (spec 3.1) ---------------------------------------------------
+
+    def find_rule(self, network: str, asset: str) -> LimitRule | None:
+        """The first limit rule that covers ``network`` + ``asset``, or ``None``."""
+        for rule in self.limits:
+            if rule.matches(network, asset):
+                return rule
+        return None
+
+    def decide(
+        self,
+        requirement: Mapping[str, Any],
+        state: State | None = None,
+        x402_version: int = 2,
+    ) -> Decision:
+        """Decide one ``PaymentRequirements`` entry (spec 3.1, steps 0 to 9).
+
+        Args:
+            requirement: The entry as the server sent it (a JSON object; v1
+                entries use ``maxAmountRequired`` and v1 network names).
+            state: ``spentToday`` for this entry's network + asset and
+                ``paymentsLastMinute``; defaults to nothing spent.
+            x402_version: ``1`` or ``2``; selects the field names.
+        """
+        state = state or State()
+        req = normalize_requirement(requirement, x402_version)
+        if req is None:  # step 0
+            return Decision("deny", "invalid-requirement")
+        if req.scheme not in self.schemes:  # step 1
+            return Decision("deny", "scheme-not-allowed", req)
+        if req.network is None or req.network not in self.networks:  # step 2
+            return Decision("deny", "network-not-allowed", req)
+        network = req.network
+        if self.pay_to is not None and not any(  # step 3
+            same_address(network, allowed, req.pay_to) for allowed in self.pay_to
+        ):
+            return Decision("deny", "payto-not-allowed", req)
+        rule = self.find_rule(network, req.asset)
+        if rule is None:  # step 4
+            return Decision("deny", "no-limit", req)
+        if req.amount > rule.max_per_request:  # step 5
+            return Decision("deny", "over-per-request", req, rule)
+        if rule.max_per_day is not None and state.spent_today + req.amount > rule.max_per_day:
+            return Decision("deny", "over-daily", req, rule)  # step 6
+        if (
+            self.max_payments_per_minute is not None
+            and state.payments_last_minute >= self.max_payments_per_minute
+        ):
+            return Decision("deny", "rate-limited", req, rule)  # step 7
+        if rule.ask_above is not None and req.amount > rule.ask_above:
+            return Decision("ask", "needs-approval", req, rule)  # step 8
+        return Decision("allow", "within-policy", req, rule)  # step 9
+
+
+# ----------------------------------------------------------------------------
+# Requirements, state, decisions
+# ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Requirement:
+    """One ``accepts`` entry after mapping v1 fields to v2 names.
+
+    ``network`` is the CAIP-2 id, or ``None`` for an unknown v1 network name.
+    """
+
+    scheme: str
+    network: str | None
+    asset: str
+    amount: int
+    pay_to: str
+    x402_version: int
+    raw_network: str
+
+
+def normalize_requirement(raw: Mapping[str, Any], x402_version: int = 2) -> Requirement | None:
+    """Map one entry to v2 names; ``None`` when it fails spec step 0."""
+    if not isinstance(raw, Mapping):
+        return None
+    fields = {}
+    for key in ("scheme", "network", "asset", "payTo"):
+        value = raw.get(key)
+        if not isinstance(value, str) or not value:
+            return None
+        fields[key] = value
+    amount = parse_amount(raw.get("maxAmountRequired" if x402_version == 1 else "amount"))
+    if amount is None:
+        return None
+    raw_network = fields["network"]
+    network: str | None = raw_network
+    if x402_version == 1:
+        network = V1_NETWORKS.get(raw_network)
+    return Requirement(
+        scheme=fields["scheme"],
+        network=network,
+        asset=fields["asset"],
+        amount=amount,
+        pay_to=fields["payTo"],
+        x402_version=x402_version,
+        raw_network=raw_network,
+    )
+
+
+@dataclass(frozen=True)
+class State:
+    """Ledger state for one decision (spec 3.3)."""
+
+    spent_today: int = 0
+    payments_last_minute: int = 0
+
+    @classmethod
+    def from_dict(cls, doc: Mapping[str, Any]) -> State:
+        """Build from the vector format ``{"spentToday": "0", "paymentsLastMinute": 0}``."""
+        spent = parse_amount(doc.get("spentToday", "0"))
+        if spent is None:
+            raise ValueError("spentToday must be an amount string")
+        return cls(spent_today=spent, payments_last_minute=int(doc.get("paymentsLastMinute", 0)))
+
+
+@dataclass(frozen=True)
+class Decision:
+    """The answer for one entry: ``decision`` plus a spec reason code."""
+
+    decision: DecisionKind
+    reason: str
+    requirement: Requirement | None = None
+    rule: LimitRule | None = None
+
+
+StateFor = Callable[[str, str], State]
+
+
+def evaluate(
+    policy: Policy,
+    accepts: Sequence[Mapping[str, Any]],
+    x402_version: int = 2,
+    state_for: StateFor | None = None,
+) -> list[Decision]:
+    """Decide every entry of ``accepts``, in the server's order (spec 3.2, step 1).
+
+    ``state_for(network, asset)`` returns the :class:`State` for that pair;
+    without it nothing counts as spent.
+    """
+    out: list[Decision] = []
+    for raw in accepts:
+        req = normalize_requirement(raw, x402_version)
+        state = State()
+        if state_for is not None and req is not None and req.network is not None:
+            state = state_for(req.network, req.asset)
+        out.append(policy.decide(raw, state, x402_version))
+    return out
+
+
+@dataclass(frozen=True)
+class Choice:
+    """What to do with an ``accepts`` list (spec 3.2).
+
+    ``action`` is ``"pay"`` (pay entry ``index`` as the policy allows it),
+    ``"ask"`` (entry ``index`` needs the approval callback) or ``"deny"``
+    (nothing can be paid; ``index`` is ``None``).
+    """
+
+    action: Literal["pay", "ask", "deny"]
+    index: int | None
+
+
+def choose(decisions: Sequence[Decision]) -> Choice:
+    """The first ``allow``; else the first ``ask``; else deny (spec 3.2, steps 2 to 4)."""
+    for i, d in enumerate(decisions):
+        if d.decision == "allow":
+            return Choice("pay", i)
+    for i, d in enumerate(decisions):
+        if d.decision == "ask":
+            return Choice("ask", i)
+    return Choice("deny", None)
+
+
+# ----------------------------------------------------------------------------
+# Approval callback
+# ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ApprovalRequest:
+    """Read-only data handed to the approval callback (spec 3.2, step 3).
+
+    ``amount`` is the atomic amount as a decimal string; ``network`` is CAIP-2;
+    ``origin`` is scheme, host and port only.
+    """
+
+    network: str
+    asset: str
+    amount: str
+    pay_to: str
+    scheme: str
+    origin: str
+
+
+#: The approval callback: return ``True`` to approve (anything else rejects).
+#: Async callbacks are supported by the async httpx client.
+Approve = Callable[[ApprovalRequest], bool | Awaitable[bool]]

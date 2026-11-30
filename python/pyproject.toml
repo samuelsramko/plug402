@@ -1,0 +1,65 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "plug402"
+version = "0.1.0"
+description = "x402 payments for the Python HTTP client and keys you already use (httpx, requests, web3.py, eth-account, solders), under a spend policy you control."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+keywords = ["x402", "payments", "http-402", "httpx", "requests", "web3", "eth-account", "solana", "usdc"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Office/Business :: Financial",
+    "Typing :: Typed",
+]
+# The core (policy, receipts, ledgers) has no third-party dependencies.
+dependencies = []
+
+[project.optional-dependencies]
+httpx = ["x402>=2.29,<3", "httpx>=0.28.1"]
+requests = ["x402>=2.29,<3", "requests>=2.33"]
+web3 = ["x402[evm]>=2.29,<3", "web3>=7.15", "requests>=2.33"]
+evm = ["x402[evm]>=2.29,<3"]
+svm = ["x402[svm]>=2.29,<3"]
+all = ["plug402[httpx,requests,web3,evm,svm]"]
+
+[project.urls]
+Homepage = "https://github.com/samuelsramko/plug402"
+Source = "https://github.com/samuelsramko/plug402/tree/main/python"
+Issues = "https://github.com/samuelsramko/plug402/issues"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8", "build>=1.2"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/plug402"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/plug402", "README.md", "LICENSE", "pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
+addopts = "-ra"
+markers = ["e2e: end-to-end tests against public testnets (PLUG402_E2E=1 only)"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
