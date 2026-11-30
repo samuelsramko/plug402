@@ -1488,6 +1488,159 @@
         "decision": "deny",
         "reason": "network-not-allowed"
       }
+    },
+    {
+      "name": "Permit2 transfer method is not supported in v0.1",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "amount": "10000",
+        "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "payTo": "0x1111111111111111111111111111111111111111",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USDC",
+          "version": "2",
+          "assetTransferMethod": "permit2"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "deny",
+        "reason": "unsupported"
+      }
+    },
+    {
+      "name": "explicit eip3009 transfer method is fine",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "amount": "10000",
+        "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "payTo": "0x1111111111111111111111111111111111111111",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USDC",
+          "version": "2",
+          "assetTransferMethod": "eip3009"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "allow",
+        "reason": "within-policy"
+      }
+    },
+    {
+      "name": "rule check order: scheme before transfer method",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "upto",
+        "network": "eip155:84532",
+        "amount": "10000",
+        "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "payTo": "0x1111111111111111111111111111111111111111",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USDC",
+          "version": "2",
+          "assetTransferMethod": "permit2"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "deny",
+        "reason": "scheme-not-allowed"
+      }
     }
   ]
 }

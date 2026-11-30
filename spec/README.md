@@ -23,7 +23,7 @@ Where an official x402 SDK exists (TypeScript `@x402/*`, Python `x402`), plug402
 | Network ids | CAIP-2 (`eip155:8453`, `solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp`) | names (`base`, `base-sepolia`, `solana`, `solana-devnet`) |
 | Amount field | `amount` | `maxAmountRequired` |
 
-A request is retried **once** with the payment. A second `402` is returned to the caller as an error, never paid again automatically.
+A request is retried **once** with the payment. A second `402` is raised to the caller as a payment failure (receipt `failed`), never paid again automatically. A `402` without x402 data is returned to the caller unchanged; a malformed `PAYMENT-REQUIRED` is an error.
 
 ### v1 network names
 
@@ -77,6 +77,7 @@ A policy is a JSON document (schema: `policy.schema.json`). Every add-on loads i
   - `asset`: an exact asset id (EVM case-insensitive, Solana exact) or `*`.
   - `maxPerRequest` (required), `maxPerDay` (optional), `askAbove` (optional).
 - **`maxPaymentsPerMinute`** (optional): across all networks and assets.
+- **`allowHttp`** (optional, default `false`): allow paying for non-loopback `http:` origins (see §3.2 step 0).
 
 ### 3.1 Decision
 
@@ -86,6 +87,7 @@ For one `PaymentRequirements` entry `r` (amount `a`, after mapping v1 fields to 
 |---|---|---|---|
 | 0 | `r` lacks `scheme`, `network`, `asset` or `payTo`, or its amount is not a valid amount string | deny | `invalid-requirement` |
 | 1 | `r.scheme` not in `schemes` | deny | `scheme-not-allowed` |
+| 1a | `r.extra.assetTransferMethod` is present and is not `eip3009` (Permit2, ERC-7710 and others are not in v0.1) | deny | `unsupported` |
 | 2 | `r.network` not in `networks` (or an unknown v1 name) | deny | `network-not-allowed` |
 | 3 | `payTo` is an array and `r.payTo` is not in it | deny | `payto-not-allowed` |
 | 4 | no limit rule matches (`network`, `asset`) | deny | `no-limit` |
@@ -97,16 +99,22 @@ For one `PaymentRequirements` entry `r` (amount `a`, after mapping v1 fields to 
 
 ### 3.2 Choosing among `accepts`
 
-1. Decide every entry of `accepts`, in the server's order.
+0. If the request's origin is `http:` and its host is not loopback (`localhost`, `127.0.0.1`, `::1`), and the policy does not set `allowHttp: true`, deny every entry with `insecure-origin`.
+1. Decide every entry of `accepts`, in the server's order. An entry the client cannot pay is denied before the policy runs: `no-signer` when no signer is configured for its chain family, `unsupported` when its scheme or transfer method is not implemented.
 2. Pay with the first entry decided `allow`.
-3. If none is `allow` but at least one is `ask`, call the developer's approval callback with the first `ask` entry (read-only data: network, asset, amount, payTo, scheme, origin). Approved: pay with it, receipt `approvedBy: "human"`. Rejected or no callback: refuse.
+3. If none is `allow` but at least one is `ask`, call the developer's approval callback with the first `ask` entry (read-only data: network, asset, amount, payTo, scheme, origin). Approved: decide the entry again with the current state (the limits may have filled while the human decided) and pay with it only if it is still `ask` or `allow`, receipt `approvedBy: "human"`. Rejected, no callback, or no longer within limits: refuse.
 4. If nothing can be paid, raise the language's `PaymentDenied` error carrying, for every entry, its index and reason code. Never sign anything in this case.
 
 ### 3.3 State
 
-- `spentToday`: the sum of `amount` over this ledger's receipts with the same `network` and `asset` (assets compared as in `payTo`), `status` not `failed`, and `ts` on the current **UTC** day.
+- `spentToday`: the sum of `amount` over this ledger's receipts with the same `network` and `asset` (assets compared as in `payTo`), `status` not `failed`, and `ts` on the current **UTC** day. This is per network and asset even when the matching limit rule uses wildcards: a `*`/`*` rule with `maxPerDay` caps each asset separately.
 - `paymentsLastMinute`: the number of receipts with `status` not `failed` and `ts` within the last 60 seconds.
-- A receipt is written with `status: "pending"` **before** the paid request is sent, so concurrent requests count it. It is updated to `settled` (a `PAYMENT-RESPONSE` with `success: true`) or `failed` (a non-2xx response, a `success: false` response, or a transport error before any response).
+- A receipt is written with `status: "pending"` **before** the paid request is sent, so concurrent requests count it. It is updated to:
+  - `settled` when a `PAYMENT-RESPONSE` says `success: true`, whatever the HTTP status (money moved);
+  - `failed` when a `PAYMENT-RESPONSE` says `success: false`, on a non-2xx response without `PAYMENT-RESPONSE`, on a second `402`, or on a transport error before any response;
+  - it stays `pending` on a 2xx response without `PAYMENT-RESPONSE`, and keeps counting against the limits.
+- `ts` is the time the payment was decided and does not change on status updates. `origin` drops default ports (`:443` for https, `:80` for http), like a browser origin.
+- The official SDKs' own spend controls (where they exist) are switched off on clients plug402 builds: the plug402 policy replaces them.
 
 ## 4. Receipts
 
@@ -139,6 +147,6 @@ One JSON object per payment, stored by a ledger. Every add-on ships an in-memory
 
 - `spec/vectors/policy.json`: decision cases (`policy`, `requirement`, `state`, expected `decision` and `reason`). Every language runs all of them.
 - `spec/vectors/selection.json`: choosing among `accepts` (added with the first implementation).
-- `spec/vectors/evm-exact.json` and `spec/vectors/svm-exact.json`: signing vectors with **public test keys only** (for EVM, the well-known Anvil/Hardhat account #0; for Solana, a keypair from a fixed 32-byte seed of `0x01` bytes), fixed times, nonces and blockhashes, and the exact expected payload. Generated from the official TypeScript SDK and checked by every other language.
+- `spec/vectors/evm-exact.json` and `spec/vectors/svm-exact.json`: signing vectors with **public test keys only** (for EVM, the well-known Anvil/Hardhat account #0; for Solana, a keypair from a fixed 32-byte seed of `0x01` bytes), fixed times, nonces and blockhashes, and the exact expected payload. Generated from the official TypeScript SDK and checked by every other language **by content, not bytes**: the official SDKs differ in bytes for equally valid payments (Python keeps `payTo` as the server sent it while TypeScript writes EIP-55; @solana/kit orders read-only accounts by base58 string, solders by key bytes). Compare EVM addresses case-insensitively and the EIP-712 digest and signature exactly; for Solana compare the header counts, the account set with its signer and writable flags, each instruction by program id, account addresses and data bytes, the blockhash and the empty fee-payer slot, and verify the payer signature over the message that implementation built.
 - Every add-on also tests against an **in-process mock x402 server** (no network): it returns `402` with `PAYMENT-REQUIRED`, checks the paid request's `PAYMENT-SIGNATURE` (shape, and for EVM that the signature recovers to the payer), and returns `200` with `PAYMENT-RESPONSE`. Same for v1.
 - Optional end-to-end tests against testnets (Base Sepolia, Solana devnet) run only when `PLUG402_E2E=1` and keys are in a local, git-ignored `.env`. They never run in CI by default and never use mainnet.

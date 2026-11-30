@@ -82,6 +82,10 @@
     "maxPaymentsPerMinute": {
       "type": "integer",
       "minimum": 1
+    },
+    "allowHttp": {
+      "type": "boolean",
+      "default": false
     }
   }
 }
