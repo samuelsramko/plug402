@@ -1,5 +1,7 @@
 //! spec/vectors/selection.json: choosing among `accepts` (spec §3.2), run through
-//! the real client with a ledger seeded to each case's state.
+//! the real client with a ledger seeded to each case's state, a request to the
+//! case's `origin` (which drives `insecure-origin`), and one fake signer per chain
+//! family in `signers` (absent: both), which drives `unsupported`.
 
 mod common;
 
@@ -14,20 +16,36 @@ use plug402::{
 };
 use serde_json::{json, Value};
 
-/// Signs nothing; counts how often it is asked to.
-struct FakeScheme(Arc<AtomicUsize>);
+/// A signer for one chain family (`eip155` or `solana`) that signs nothing and
+/// counts how often it is asked to.
+struct FakeScheme {
+    family: String,
+    signed: Arc<AtomicUsize>,
+}
 
 impl SchemeClient for FakeScheme {
-    fn supports(&self, _r: &PaymentRequirements) -> bool {
-        true
+    fn supports(&self, r: &PaymentRequirements) -> bool {
+        plug402::network::namespace(&r.network) == Some(self.family.as_str())
     }
 
     fn create_payload<'a>(
         &'a self,
         _r: &'a PaymentRequirements,
     ) -> BoxFuture<'a, Result<Value, String>> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.signed.fetch_add(1, Ordering::SeqCst);
         Box::pin(async { Ok(json!({ "fake": true })) })
+    }
+}
+
+/// The case's `signers` (chain families the client can sign for); absent means both.
+fn signer_families(case: &Value) -> Vec<String> {
+    match case.get("signers") {
+        None | Some(Value::Null) => vec!["eip155".into(), "solana".into()],
+        Some(Value::Array(families)) => families
+            .iter()
+            .map(|f| f.as_str().expect("signers entries are strings").to_owned())
+            .collect(),
+        Some(other) => panic!("signers must be an array, got {other}"),
     }
 }
 
@@ -103,9 +121,13 @@ async fn selection_vectors() {
         let signed = Arc::new(AtomicUsize::new(0));
         let asked: Arc<Mutex<Option<ApprovalRequest>>> = Arc::new(Mutex::new(None));
 
-        let mut builder = X402Client::builder(policy)
-            .shared_ledger(ledger.clone())
-            .scheme(FakeScheme(signed.clone()));
+        let mut builder = X402Client::builder(policy).shared_ledger(ledger.clone());
+        for family in signer_families(case) {
+            builder = builder.scheme(FakeScheme {
+                family,
+                signed: signed.clone(),
+            });
+        }
         let approve = match case["approval"].as_str().unwrap() {
             "absent" => None,
             "approve" => Some(true),

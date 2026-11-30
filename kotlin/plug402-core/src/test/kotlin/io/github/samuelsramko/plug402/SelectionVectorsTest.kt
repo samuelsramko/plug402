@@ -90,9 +90,13 @@ class SelectionVectorsTest {
             "reject" -> ApprovalCallback { calls += it; false }
             else -> error("unknown approval mode")
         }
+        // Optional `signers`: the chain families the client can sign for; absent means both.
+        val families = case["signers"]?.takeUnless { it is JsonNull }?.jsonArray?.map { it.jsonPrimitive.content }?.toSet()
+            ?: setOf("eip155", "solana")
+        require(families.all { it == "eip155" || it == "solana" }) { "unknown signer family in $families" }
         val client = x402Client(SpendPolicy.fromJson(case["policy"]!!)) {
-            evmSigner(evm)
-            solanaSigner(solana)
+            evmSigner(if ("eip155" in families) evm else null)
+            solanaSigner(if ("solana" in families) solana else null)
             solanaRpc(rpc)
             ledger(ledgerFor(case["state"]!!.jsonObject))
             approval(callback)
