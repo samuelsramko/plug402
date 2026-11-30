@@ -5,9 +5,8 @@
   through :class:`plug402.httpx.X402Auth` against the mock server.
 - ``evm-exact.json`` / ``svm-exact.json``: the official Python ``x402`` client,
   driven by plug402 with the vector's clock, nonce and RPC answers, must produce
-  a payment equivalent to the official TypeScript client's. Byte identity is
-  checked separately; where the two official SDKs differ, that check is a
-  strict ``xfail`` naming the difference.
+  a payment equal by content to the official TypeScript client's (spec section 5).
+  ``test_documented_official_sdk_byte_differences`` documents where the bytes differ.
 
 Each file is skipped with a reason when it is absent.
 """
@@ -17,6 +16,7 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -226,19 +226,24 @@ def _evm_sign(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> tuple[st
     return name, json.loads(base64.b64decode(value))
 
 
-def _checksum_authorization(payload: dict[str, Any]) -> dict[str, Any]:
-    from eth_utils import to_checksum_address
+_EVM_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 
-    out = copy.deepcopy(payload)
-    auth = out["payload"]["authorization"]
-    auth["from"], auth["to"] = to_checksum_address(auth["from"]), to_checksum_address(auth["to"])
-    return out
+
+def _fold_evm_addresses(obj: Any) -> Any:
+    """Lower-case every 20-byte hex address (EIP-55 case is a representation, not a value)."""
+    if isinstance(obj, dict):
+        return {k: _fold_evm_addresses(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_fold_evm_addresses(v) for v in obj]
+    if isinstance(obj, str) and _EVM_ADDRESS.fullmatch(obj):
+        return obj.lower()
+    return obj
 
 
 @_skip_if_absent("evm-exact.json")
 @pytest.mark.parametrize("case", EVM, ids=_ids(EVM))
 def test_evm_exact_vector(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Same signature, same digest, same payload up to EIP-55 address case."""
+    """By content (spec 5): EIP-712 digest and signature exact, addresses case-insensitive."""
     from eth_account import Account
     from eth_account.messages import _hash_eip191_message, encode_typed_data
 
@@ -263,33 +268,11 @@ def test_evm_exact_vector(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch)
 
     name, sent = _evm_sign(case, monkeypatch)
     assert name == exp["headerName"]
+    auth = sent["payload"]["authorization"]
+    for field in ("validAfter", "validBefore", "nonce", "value"):
+        assert auth[field] == exp["message"][field]
     assert sent["payload"]["signature"] == exp["signature"], "same digest and key: RFC 6979 signatures match"
-    assert _checksum_authorization(sent) == _checksum_authorization(exp["paymentPayload"])
-
-
-def _evm_byte_marks(case: dict[str, Any]) -> list[pytest.MarkDecorator]:
-    accept = case["inputs"]["paymentRequired"]["accepts"][0]
-    pay_to = accept["payTo"]
-    if (
-        pay_to != pay_to.lower()
-        or pay_to == case["expected"]["paymentPayload"]["payload"]["authorization"]["to"]
-    ):
-        return []
-    return [
-        pytest.mark.xfail(
-            strict=True,
-            reason="official Python x402 2.29.0 copies payTo into authorization.to as the server sent "
-            "it (lowercase); official TypeScript @x402/evm writes it EIP-55 checksummed. The signature "
-            "is identical (EIP-712 encodes the address as 20 bytes).",
-        )
-    ]
-
-
-@_skip_if_absent("evm-exact.json")
-@pytest.mark.parametrize("case", [pytest.param(c, marks=_evm_byte_marks(c)) for c in EVM], ids=_ids(EVM))
-def test_evm_exact_vector_byte_identical(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    name, sent = _evm_sign(case, monkeypatch)
-    assert sent == case["expected"]["paymentPayload"]
+    assert _fold_evm_addresses(sent) == _fold_evm_addresses(exp["paymentPayload"])
 
 
 # =============================================================================
@@ -346,34 +329,48 @@ def _svm_sign(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> tuple[st
     return name, json.loads(base64.b64decode(value))
 
 
+def _account_flags(n_signers: int, n_ro_signers: int, n_ro_unsigned: int, keys: list[str]) -> set[tuple]:
+    """(address, is_signer, is_writable) for every static account of a compiled message."""
+    out = set()
+    for i, key in enumerate(keys):
+        signer = i < n_signers
+        writable = i < n_signers - n_ro_signers if signer else i < len(keys) - n_ro_unsigned
+        out.add((key, signer, writable))
+    return out
+
+
+def _decode_tx(sent: dict[str, Any]) -> Any:
+    from solders.transaction import VersionedTransaction
+
+    return VersionedTransaction.from_bytes(base64.b64decode(sent["payload"]["transaction"]))
+
+
 @_skip_if_absent("svm-exact.json")
 @pytest.mark.parametrize("case", SVM, ids=_ids(SVM))
 def test_svm_exact_vector(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Same transaction content: header, account set, instructions (by address), blockhash, signer slots."""
+    """By content (spec 5): header counts, accounts with signer/writable flags, instructions,
+    blockhash, the empty fee-payer slot, and the payer signature over the message built here."""
     from solders.message import to_bytes_versioned
     from solders.pubkey import Pubkey
     from solders.signature import Signature
-    from solders.transaction import VersionedTransaction
 
     exp = case["expected"]
     name, sent = _svm_sign(case, monkeypatch)
     assert name == exp["headerName"]
-    tx = VersionedTransaction.from_bytes(base64.b64decode(sent["payload"]["transaction"]))
+    tx = _decode_tx(sent)
     msg = tx.message
     keys = [str(k) for k in msg.account_keys]
     h = msg.header
-    assert (h.num_required_signatures, h.num_readonly_signed_accounts, h.num_readonly_unsigned_accounts) == (
-        exp["message"]["header"]["numSignerAccounts"],
-        exp["message"]["header"]["numReadonlySignerAccounts"],
-        exp["message"]["header"]["numReadonlyNonSignerAccounts"],
+    counts = (h.num_required_signatures, h.num_readonly_signed_accounts, h.num_readonly_unsigned_accounts)
+    eh = exp["message"]["header"]
+    exp_counts = (
+        eh["numSignerAccounts"],
+        eh["numReadonlySignerAccounts"],
+        eh["numReadonlyNonSignerAccounts"],
     )
-    # signers and writable accounts in the same slots; the read-only group as a set
-    n_head = h.num_required_signatures + (
-        len(keys) - h.num_required_signatures - h.num_readonly_unsigned_accounts
-    )
-    assert keys[:n_head] == exp["message"]["staticAccounts"][:n_head]
-    assert sorted(keys) == sorted(exp["message"]["staticAccounts"])
-    assert keys[0] == exp["feePayer"] and keys[1] == exp["payer"]
+    assert counts == exp_counts
+    assert _account_flags(*counts, keys) == _account_flags(*exp_counts, exp["message"]["staticAccounts"])
+    assert keys[0] == exp["feePayer"]  # the fee payer is account 0 in every compiled message
     got_ix = [
         {
             "programAddress": keys[ix.program_id_index],
@@ -385,26 +382,61 @@ def test_svm_exact_vector(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch)
     assert got_ix == exp["message"]["instructions"]
     assert str(msg.recent_blockhash) == exp["recentBlockhash"]
     assert tx.signatures[0] == Signature.default()  # the fee payer's slot stays empty
-    assert tx.signatures[1].verify(Pubkey.from_string(exp["payer"]), to_bytes_versioned(msg))
+    payer_slot = keys.index(exp["payer"])
+    assert tx.signatures[payer_slot].verify(Pubkey.from_string(exp["payer"]), to_bytes_versioned(msg))
     rest = {k: v for k, v in sent.items() if k != "payload"}
     assert rest == {k: v for k, v in exp["paymentPayload"].items() if k != "payload"}
 
 
-_SVM_ORDER = (
-    "account order differs between the official SDKs: Python x402 2.29.0 compiles with solders "
-    "MessageV0.try_compile, which sorts the read-only non-signer accounts by public-key bytes "
-    "(ComputeBudget, Memo, Token program, mint); TypeScript @x402/svm (@solana/kit) sorts them by "
-    "base58 string (mint, ComputeBudget, Memo, Token program). Same header, account set and "
-    "instructions; different message bytes, so a different (equally valid) payer signature."
-)
+# =============================================================================
+# Documentation, not a correctness check: where the official SDKs differ in bytes
+# =============================================================================
 
 
-@_skip_if_absent("svm-exact.json")
-@pytest.mark.parametrize(
-    "case",
-    [pytest.param(c, marks=pytest.mark.xfail(strict=True, reason=_SVM_ORDER)) for c in SVM],
-    ids=_ids(SVM),
+@pytest.mark.skipif(
+    not (VECTORS_DIR / "evm-exact.json").exists() or not (VECTORS_DIR / "svm-exact.json").exists(),
+    reason="signing vectors not present",
 )
-def test_svm_exact_vector_byte_identical(case: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
-    _, sent = _svm_sign(case, monkeypatch)
-    assert sent["payload"]["transaction"] == case["expected"]["transaction"]
+def test_documented_official_sdk_byte_differences(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DOCUMENTS the byte-level differences between the official Python and TypeScript SDKs.
+
+    The payments are equivalent; the tests above compare them by content, as spec
+    section 5 requires. This test passes when every vector is byte-identical or
+    differs only in one of the two known, harmless ways, and fails only if a new
+    kind of difference appears:
+
+    1. EVM: official Python ``x402`` copies ``payTo`` into ``authorization.to`` as the
+       server sent it (e.g. lowercase); official TypeScript ``@x402/evm`` writes it
+       EIP-55 checksummed. The EIP-712 signature is the same.
+    2. Solana: official Python compiles with solders ``MessageV0.try_compile``, which
+       orders each group of non-signer accounts by public-key bytes; ``@solana/kit``
+       orders them by base58 string (``ComputeBudget111…`` comes before the mint by
+       bytes, after it by string). Same accounts, flags and instructions; other
+       message bytes, so another, equally valid, payer signature.
+    """
+    from solders.pubkey import Pubkey
+
+    seen: list[str] = []
+    for case in EVM:
+        _, sent = _evm_sign(case, monkeypatch)
+        exp = case["expected"]["paymentPayload"]
+        if sent != exp:
+            assert _fold_evm_addresses(sent) == _fold_evm_addresses(exp), "an undocumented EVM difference"
+            seen.append(f"evm {case['name']}: address case only")
+    for case in SVM:
+        _, sent = _svm_sign(case, monkeypatch)
+        if sent["payload"]["transaction"] == case["expected"]["transaction"]:
+            continue
+        keys = [str(k) for k in _decode_tx(sent).message.account_keys]
+        exp_keys = case["expected"]["message"]["staticAccounts"]
+        h = _decode_tx(sent).message.header
+        n_signers, first_ro = h.num_required_signatures, len(keys) - h.num_readonly_unsigned_accounts
+        assert keys[:n_signers] == exp_keys[:n_signers], "an undocumented difference in the signer accounts"
+        for lo, hi in ((n_signers, first_ro), (first_ro, len(keys))):  # writable, then read-only non-signers
+            ours, theirs = keys[lo:hi], exp_keys[lo:hi]
+            assert sorted(ours) == sorted(theirs), "an undocumented difference in the account set"
+            assert ours == sorted(ours, key=lambda k: bytes(Pubkey.from_string(k))), (
+                "Python orders by key bytes"
+            )
+        seen.append(f"svm {case['name']}: non-signer account order only")
+    print("official SDK byte differences:", *seen, sep="\n  ")

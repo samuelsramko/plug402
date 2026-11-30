@@ -157,7 +157,7 @@ def test_empty_policy_limits_deny_by_default() -> None:
     assert exc.value.reasons == ["no-limit"] and spy.calls == 0
 
 
-def test_no_signer_for_the_chain_family() -> None:
+def test_no_signer_for_the_chain_family_is_unsupported() -> None:
     server = MockX402Server([svm_req(), evm_req()])
     spy = SpyEvmSigner()
     auth = X402Auth(spy, POLICY)
@@ -165,15 +165,72 @@ def test_no_signer_for_the_chain_family() -> None:
     assert spy.calls == 1
     with pytest.raises(PaymentDenied) as exc:
         get(X402Auth(SpyEvmSigner(), POLICY), MockX402Server([svm_req()]))
-    assert exc.value.reasons == ["no-signer"]
+    (entry,) = exc.value.entries
+    assert (entry.reason, entry.detail) == ("unsupported", "no Solana signer configured")
+    assert "no Solana signer configured" in str(exc.value)
 
 
-def test_permit2_entries_are_not_paid() -> None:
-    permit2 = evm_req(extra={"name": "USDC", "version": "2", "assetTransferMethod": "permit2"})
+def test_policy_denial_reason_wins_over_unsupported() -> None:
+    # the policy decides first; only entries it allows or asks about get the client check
+    with pytest.raises(PaymentDenied) as exc:
+        get(X402Auth(SpyEvmSigner(), POLICY), MockX402Server([svm_req("200001")]))
+    assert exc.value.reasons == ["over-per-request"]
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"name": "USDC", "version": "2", "assetTransferMethod": "permit2"},
+        {"name": "USDC", "version": "2", "paymentFlow": "layaway"},
+    ],
+    ids=["permit2", "unknown-flow"],
+)
+def test_unsupported_transfer_method_or_flow_is_not_paid(extra: dict) -> None:
     spy = SpyEvmSigner()
     with pytest.raises(PaymentDenied) as exc:
-        get(X402Auth(spy, POLICY), MockX402Server([permit2]))
+        get(X402Auth(spy, POLICY), MockX402Server([evm_req(extra=extra)]))
     assert exc.value.reasons == ["unsupported"] and spy.calls == 0
+
+
+def test_unsupported_solana_transaction_version() -> None:
+    spy = SpySvmSigner()
+    req = svm_req(extra={"feePayer": svm_req()["extra"]["feePayer"], "transactionVersions": [7]})
+    with pytest.raises(PaymentDenied) as exc:
+        get(X402Auth(spy, POLICY), MockX402Server([req]))
+    (entry,) = exc.value.entries
+    assert entry.reason == "unsupported" and "transaction version" in (entry.detail or "")
+    assert spy.calls == 0
+
+
+def test_split_recipient_outside_the_allowlist_is_not_paid() -> None:
+    other = "0x2222222222222222222222222222222222222222"
+    req = evm_req(extra={"name": "USDC", "version": "2", "splits": [{"payTo": other, "amount": "100"}]})
+    spy = SpyEvmSigner()
+    policy = {**POLICY, "payTo": [req["payTo"]]}
+    with pytest.raises(PaymentDenied) as exc:
+        get(X402Auth(spy, policy), MockX402Server([req]))
+    assert exc.value.reasons == ["payto-not-allowed"] and spy.calls == 0
+
+
+# --- plain http: (spec 3.2, step 0) ---------------------------------------------------------
+
+
+def test_http_origin_is_refused_unless_allowed() -> None:
+    spy = SpyEvmSigner()
+    url = "http://api.example.com/v1/report?q=1"
+    with pytest.raises(PaymentDenied) as exc:
+        get(X402Auth(spy, POLICY), MockX402Server([evm_req(), svm_req()]), url)
+    assert exc.value.reasons == ["insecure-origin", "insecure-origin"] and spy.calls == 0
+
+    auth = X402Auth(EVM_ACCOUNT, {**POLICY, "allowHttp": True})
+    assert get(auth, MockX402Server([evm_req()]), url).status_code == 200
+    assert only_receipt(auth).origin == "http://api.example.com"
+
+
+@pytest.mark.parametrize("url", ["http://localhost:8080/x", "http://127.0.0.1/x", "http://[::1]:3000/x"])
+def test_http_loopback_is_allowed(url: str) -> None:
+    auth = X402Auth(EVM_ACCOUNT, POLICY)
+    assert get(auth, MockX402Server([evm_req()]), url).status_code == 200
 
 
 def test_official_client_refuses_to_sign_without_a_policy_permit() -> None:
@@ -285,6 +342,19 @@ def test_settlement_failure_marks_failed() -> None:
     r = get(auth, MockX402Server([evm_req()], settle_success=False))
     assert r.status_code == 200
     assert only_receipt(auth).status == "failed"
+
+
+def test_settlement_pending_stays_pending_and_records_the_transaction() -> None:
+    auth = X402Auth(EVM_ACCOUNT, POLICY)
+    get(auth, MockX402Server([evm_req()], settle_success=False, settle_error="settlement_pending"))
+    rec = only_receipt(auth)
+    assert rec.status == "pending" and rec.transaction == "0x" + "ab" * 32
+
+
+def test_success_settles_whatever_the_http_status() -> None:
+    auth = X402Auth(EVM_ACCOUNT, POLICY)
+    r = get(auth, MockX402Server([evm_req()], paid_status=500))
+    assert r.status_code == 500 and only_receipt(auth).status == "settled"
 
 
 def test_non_2xx_paid_response_marks_failed() -> None:

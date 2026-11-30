@@ -74,6 +74,7 @@ def test_payments_last_minute(ledger) -> None:
     ledger.put(receipt(NOW - timedelta(seconds=10), status="pending"))
     ledger.put(receipt(NOW - timedelta(seconds=5), status="failed"))
     ledger.put(receipt(NOW - timedelta(seconds=61)))
+    ledger.put(receipt(NOW - timedelta(seconds=60)))  # now - ts < 60 s: exactly 60 s is outside
     ledger.put(receipt(NOW - timedelta(seconds=30), network="eip155:1"))  # across all networks
     assert ledger.state(NET, USDC, NOW).payments_last_minute == 3
 

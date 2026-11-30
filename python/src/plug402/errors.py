@@ -18,15 +18,19 @@ class DeniedEntry:
 
     Attributes:
         index: Position of the entry in the server's ``accepts`` list.
-        reason: A reason code from spec section 3.1 (for example ``"over-daily"``),
+        reason: A reason code from spec section 3 (for example ``"over-daily"``):
             ``"needs-approval"`` for an entry that needed an approval it did not
-            get, or one of the client-side codes ``"no-signer"`` (no signer for
-            that chain family) and ``"unsupported"`` (a transfer method outside
-            plug402 v0.1, such as Permit2).
+            get, ``"unsupported"`` for an entry this client cannot pay (no
+            signer for its chain family, or a scheme, transfer method, payment
+            flow or Solana transaction version it does not implement), and
+            ``"insecure-origin"`` for every entry of a non-loopback ``http:``
+            request when the policy does not set ``allowHttp``.
+        detail: Optional free text (set for some ``"unsupported"`` entries).
     """
 
     index: int
     reason: str
+    detail: str | None = None
 
 
 class PaymentDenied(PaymentError):
@@ -50,7 +54,9 @@ class PaymentDenied(PaymentError):
         self.entries = list(entries)
         self.approval = approval
         if self.entries:
-            detail = ", ".join(f"#{e.index}: {e.reason}" for e in self.entries)
+            detail = ", ".join(
+                f"#{e.index}: {e.reason}" + (f" ({e.detail})" if e.detail else "") for e in self.entries
+            )
         else:
             detail = "the server offered no payment options"
         suffix = f" (approval {approval})" if approval else ""

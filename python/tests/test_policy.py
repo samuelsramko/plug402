@@ -8,7 +8,7 @@ import pytest
 
 from conftest import VECTORS_DIR
 from plug402 import Choice, Decision, Policy, PolicyError, State, choose, evaluate
-from plug402.policy import normalize_requirement, parse_amount
+from plug402.policy import is_insecure_origin, normalize_requirement, parse_amount
 
 _VECTOR_FILE = VECTORS_DIR / "policy.json"
 _CASES = json.loads(_VECTOR_FILE.read_text())["cases"] if _VECTOR_FILE.exists() else []
@@ -24,7 +24,7 @@ def test_policy_vector(case: dict) -> None:
 
 
 def test_policy_vectors_present() -> None:
-    assert len(_CASES) >= 30, "expected all policy vectors to be loaded"
+    assert len(_CASES) >= 39, "expected all policy vectors to be loaded"
 
 
 # --- amounts --------------------------------------------------------------------
@@ -77,6 +77,8 @@ _BASE = {"version": 1, "networks": ["eip155:84532"], "limits": []}
         {"maxPaymentsPerMinute": 0},
         {"maxPaymentsPerMinute": "3"},
         {"maxPaymentsPerMinute": True},
+        {"allowHttp": "true"},
+        {"allowHttp": 1},
         {"unknown": 1},
     ],
 )
@@ -140,35 +142,117 @@ def test_v1_names_map_to_caip2() -> None:
             "maxAmountRequired": "5",
             "asset": "Mint",
             "payTo": "Dest",
+            "maxTimeoutSeconds": 60,
         },
         1,
     )
     assert req is not None and req.network == "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
     # a v2 entry must use "amount", a v1 entry "maxAmountRequired"
-    assert (
-        normalize_requirement(
-            {"scheme": "exact", "network": "eip155:1", "maxAmountRequired": "5", "asset": "a", "payTo": "b"},
-            2,
-        )
-        is None
-    )
+    v1_shaped = {
+        "scheme": "exact",
+        "network": "eip155:1",
+        "maxAmountRequired": "5",
+        "asset": "a",
+        "payTo": "b",
+    }
+    assert normalize_requirement({**v1_shaped, "maxTimeoutSeconds": 60}, 2) is None
 
 
-@pytest.mark.parametrize("missing", ["scheme", "network", "asset", "payTo", "amount"])
-def test_step0_invalid_requirement(missing: str) -> None:
-    policy = Policy.from_dict(
-        {
-            "version": 1,
-            "networks": ["eip155:1"],
-            "limits": [{"network": "*", "asset": "*", "maxPerRequest": "9"}],
-        }
-    )
-    req = {"scheme": "exact", "network": "eip155:1", "amount": "1", "asset": "0xa", "payTo": "0xb"}
-    del req[missing]
+_ANY = {
+    "version": 1,
+    "networks": ["eip155:1"],
+    "limits": [{"network": "*", "asset": "*", "maxPerRequest": "9"}],
+}
+_REQ = {
+    "scheme": "exact",
+    "network": "eip155:1",
+    "amount": "1",
+    "asset": "0xa",
+    "payTo": "0xb",
+    "maxTimeoutSeconds": 60,
+}
+
+
+@pytest.mark.parametrize("missing", ["scheme", "network", "asset", "payTo", "amount", "maxTimeoutSeconds"])
+def test_step0_missing_or_empty(missing: str) -> None:
+    policy = Policy.from_dict(_ANY)
+    assert policy.decide(_REQ).reason == "within-policy"
+    req = {k: v for k, v in _REQ.items() if k != missing}
     assert policy.decide(req).reason == "invalid-requirement"
-    assert policy.decide({**req, missing: ""} if missing != "amount" else {**req, "amount": 1}).reason == (
-        "invalid-requirement"
+    assert policy.decide({**_REQ, missing: ""}).reason == "invalid-requirement"
+
+
+@pytest.mark.parametrize("timeout", [0, -1, 1.5, "60", True, None])
+def test_step0_max_timeout_must_be_a_positive_integer(timeout: object) -> None:
+    assert (
+        Policy.from_dict(_ANY).decide({**_REQ, "maxTimeoutSeconds": timeout}).reason == "invalid-requirement"
     )
+
+
+@pytest.mark.parametrize(
+    "extra,reason",
+    [
+        ({"assetTransferMethod": "permit2"}, "unsupported"),
+        ({"assetTransferMethod": "erc7710"}, "unsupported"),
+        ({"assetTransferMethod": None}, "unsupported"),  # present and not eip3009
+        ({"assetTransferMethod": "eip3009"}, "within-policy"),
+        ({"paymentFlow": "layaway"}, "unsupported"),
+        ({"paymentFlow": "authorization"}, "within-policy"),
+        ({"paymentFlow": "upfront"}, "within-policy"),
+        ({"paymentFlow": "escrow"}, "within-policy"),
+        ('{"assetTransferMethod": "permit2"}', "unsupported"),  # v1 servers may send a JSON string
+        ({}, "within-policy"),
+    ],
+)
+def test_step1a_transfer_method_and_payment_flow(extra: object, reason: str) -> None:
+    d = Policy.from_dict(_ANY).decide({**_REQ, "extra": extra})
+    assert d.reason == reason
+    assert (d.detail is not None) == (reason == "unsupported")
+
+
+def test_step1a_comes_after_scheme_and_before_network() -> None:
+    policy = Policy.from_dict(_ANY)
+    permit2 = {"extra": {"assetTransferMethod": "permit2"}}
+    assert policy.decide({**_REQ, **permit2, "scheme": "upto"}).reason == "scheme-not-allowed"
+    assert policy.decide({**_REQ, **permit2, "network": "eip155:2"}).reason == "unsupported"
+
+
+@pytest.mark.parametrize(
+    "splits,reason",
+    [
+        ([{"payTo": "0xB", "amount": "1"}], "within-policy"),  # EVM: case-insensitive
+        ([{"payTo": "0xb"}, {"payTo": "0xc"}], "payto-not-allowed"),
+        ([{"amount": "1"}], "payto-not-allowed"),  # unreadable recipient is never allowlisted
+        ("0xb", "payto-not-allowed"),
+        ([], "within-policy"),
+    ],
+)
+def test_step3_split_recipients(splits: object, reason: str) -> None:
+    policy = Policy.from_dict({**_ANY, "payTo": ["0xb"]})
+    assert policy.decide({**_REQ, "extra": {"splits": splits}}).reason == reason
+    # without an allowlist, splits are not checked
+    assert Policy.from_dict(_ANY).decide({**_REQ, "extra": {"splits": splits}}).reason == "within-policy"
+
+
+@pytest.mark.parametrize(
+    "origin,allow_http,insecure",
+    [
+        ("https://api.example.com", False, False),
+        ("http://api.example.com", False, True),
+        ("http://api.example.com:8080", True, False),
+        ("http://localhost:3000", False, False),
+        ("http://127.0.0.1:8080", False, False),
+        ("http://[::1]:8080", False, False),
+        ("http://LOCALHOST", False, False),
+        ("http://127.0.0.2", False, True),  # spec lists localhost, 127.0.0.1 and ::1 only
+    ],
+)
+def test_insecure_origin(origin: str, allow_http: bool, insecure: bool) -> None:
+    policy = Policy.from_dict({**_ANY, "allowHttp": allow_http})
+    assert is_insecure_origin(origin, policy) is insecure
+    ds = evaluate(policy, [_REQ, {"scheme": "exact"}], 2, origin=origin)
+    expected = ["insecure-origin"] * 2 if insecure else ["within-policy", "invalid-requirement"]
+    assert [d.reason for d in ds] == expected
 
 
 def test_max_per_day_counts_spent_today() -> None:
@@ -179,7 +263,7 @@ def test_max_per_day_counts_spent_today() -> None:
             "limits": [{"network": "*", "asset": "*", "maxPerRequest": "10", "maxPerDay": "25"}],
         }
     )
-    req = {"scheme": "exact", "network": "eip155:1", "amount": "10", "asset": "0xa", "payTo": "0xb"}
+    req = {**_REQ, "amount": "10"}
     assert policy.decide(req, State(spent_today=15)).decision == "allow"
     assert policy.decide(req, State(spent_today=16)).reason == "over-daily"
 
@@ -196,7 +280,7 @@ _SEL_POLICY = Policy.from_dict(
 
 
 def _r(network: str, amount: str) -> dict:
-    return {"scheme": "exact", "network": network, "amount": amount, "asset": "0xa", "payTo": "0xb"}
+    return {**_REQ, "network": network, "amount": amount}
 
 
 def test_choose_first_allow_in_server_order() -> None:

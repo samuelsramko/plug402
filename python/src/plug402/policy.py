@@ -14,6 +14,7 @@ import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 __all__ = [
     "ApprovalRequest",
@@ -28,6 +29,7 @@ __all__ = [
     "V1_NETWORKS",
     "choose",
     "evaluate",
+    "is_insecure_origin",
     "normalize_requirement",
     "parse_amount",
     "same_address",
@@ -42,6 +44,10 @@ V1_NETWORKS: Mapping[str, str] = {
 }
 
 _AMOUNT = re.compile(r"(0|[1-9][0-9]*)")
+#: Payment flows x402 defines (spec 3.1, step 1a); clients must not pay others.
+PAYMENT_FLOWS = frozenset({"authorization", "upfront", "escrow"})
+#: Hosts that count as loopback for ``http:`` origins (spec 3.2, step 0).
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _RULE_NETWORK = re.compile(r"(\*|[-a-z0-9]{3,8}:(\*|[-_a-zA-Z0-9]{1,32}))")
 
 DecisionKind = Literal["allow", "ask", "deny"]
@@ -99,7 +105,7 @@ class LimitRule:
         return self.asset == "*" or same_address(network, self.asset, asset)
 
 
-_POLICY_KEYS = {"version", "networks", "schemes", "payTo", "limits", "maxPaymentsPerMinute"}
+_POLICY_KEYS = {"version", "networks", "schemes", "payTo", "limits", "maxPaymentsPerMinute", "allowHttp"}
 _RULE_KEYS = {"network", "asset", "maxPerRequest", "maxPerDay", "askAbove"}
 
 
@@ -139,6 +145,7 @@ class Policy:
     schemes: tuple[str, ...] = ("exact",)
     pay_to: tuple[str, ...] | None = None
     max_payments_per_minute: int | None = None
+    allow_http: bool = False
     raw: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     # -- loading ---------------------------------------------------------------
@@ -201,12 +208,17 @@ class Policy:
             if not isinstance(rate, int) or isinstance(rate, bool) or rate < 1:
                 raise PolicyError("maxPaymentsPerMinute must be an integer >= 1")
 
+        allow_http = doc.get("allowHttp", False)
+        if not isinstance(allow_http, bool):
+            raise PolicyError("allowHttp must be true or false")
+
         return cls(
             networks=tuple(networks),
             limits=tuple(rules),
             schemes=tuple(schemes),
             pay_to=None if pay_to is None else tuple(pay_to),
             max_payments_per_minute=rate,
+            allow_http=allow_http,
             raw=json.loads(json.dumps(doc)),
         )
 
@@ -255,7 +267,7 @@ class Policy:
         state: State | None = None,
         x402_version: int = 2,
     ) -> Decision:
-        """Decide one ``PaymentRequirements`` entry (spec 3.1, steps 0 to 9).
+        """Decide one ``PaymentRequirements`` entry (spec 3.1, steps 0 to 9, with 1a).
 
         Args:
             requirement: The entry as the server sent it (a JSON object; v1
@@ -270,13 +282,19 @@ class Policy:
             return Decision("deny", "invalid-requirement")
         if req.scheme not in self.schemes:  # step 1
             return Decision("deny", "scheme-not-allowed", req)
+        unsupported = _unsupported_extra(req.extra)  # step 1a
+        if unsupported is not None:
+            return Decision("deny", "unsupported", req, detail=unsupported)
         if req.network is None or req.network not in self.networks:  # step 2
             return Decision("deny", "network-not-allowed", req)
         network = req.network
-        if self.pay_to is not None and not any(  # step 3
-            same_address(network, allowed, req.pay_to) for allowed in self.pay_to
-        ):
-            return Decision("deny", "payto-not-allowed", req)
+        if self.pay_to is not None:  # step 3: payTo and every split recipient
+            allowed = self.pay_to
+            recipients = [req.pay_to, *_split_recipients(req.extra)]
+            if not all(
+                isinstance(r, str) and any(same_address(network, a, r) for a in allowed) for r in recipients
+            ):
+                return Decision("deny", "payto-not-allowed", req)
         rule = self.find_rule(network, req.asset)
         if rule is None:  # step 4
             return Decision("deny", "no-limit", req)
@@ -313,10 +331,46 @@ class Requirement:
     pay_to: str
     x402_version: int
     raw_network: str
+    max_timeout_seconds: int = 0
+    extra: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
+
+
+def _extra_of(raw: Mapping[str, Any]) -> Mapping[str, Any]:
+    extra = raw.get("extra")
+    if isinstance(extra, str):  # some v1 servers send extra as a JSON string
+        try:
+            extra = json.loads(extra)
+        except ValueError:
+            return {}
+    return extra if isinstance(extra, Mapping) else {}
+
+
+def _unsupported_extra(extra: Mapping[str, Any]) -> str | None:
+    """Spec 3.1 step 1a: a transfer method or payment flow plug402 v0.1 does not pay."""
+    if "assetTransferMethod" in extra and extra["assetTransferMethod"] != "eip3009":
+        return f"transfer method {extra['assetTransferMethod']!r} is not in v0.1"
+    if "paymentFlow" in extra and extra["paymentFlow"] not in PAYMENT_FLOWS:
+        return f"unknown payment flow {extra['paymentFlow']!r}"
+    return None
+
+
+def _split_recipients(extra: Mapping[str, Any]) -> list[object]:
+    """``extra.splits[].payTo``; an unreadable split yields ``None`` (never allowlisted)."""
+    if "splits" not in extra:
+        return []
+    splits = extra["splits"]
+    if not isinstance(splits, list):
+        return [None]
+    return [s.get("payTo") if isinstance(s, Mapping) else None for s in splits]
 
 
 def normalize_requirement(raw: Mapping[str, Any], x402_version: int = 2) -> Requirement | None:
-    """Map one entry to v2 names; ``None`` when it fails spec step 0."""
+    """Map one entry to v2 names; ``None`` when it fails spec step 0.
+
+    Step 0: ``scheme``, ``network``, ``asset`` and ``payTo`` must be non-empty
+    strings, ``maxTimeoutSeconds`` a positive integer, and the amount
+    (``amount``, or ``maxAmountRequired`` in v1) a valid amount string.
+    """
     if not isinstance(raw, Mapping):
         return None
     fields = {}
@@ -325,6 +379,9 @@ def normalize_requirement(raw: Mapping[str, Any], x402_version: int = 2) -> Requ
         if not isinstance(value, str) or not value:
             return None
         fields[key] = value
+    timeout = raw.get("maxTimeoutSeconds")
+    if not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0:
+        return None
     amount = parse_amount(raw.get("maxAmountRequired" if x402_version == 1 else "amount"))
     if amount is None:
         return None
@@ -340,6 +397,8 @@ def normalize_requirement(raw: Mapping[str, Any], x402_version: int = 2) -> Requ
         pay_to=fields["payTo"],
         x402_version=x402_version,
         raw_network=raw_network,
+        max_timeout_seconds=timeout,
+        extra=_extra_of(raw),
     )
 
 
@@ -361,15 +420,27 @@ class State:
 
 @dataclass(frozen=True)
 class Decision:
-    """The answer for one entry: ``decision`` plus a spec reason code."""
+    """The answer for one entry: ``decision`` plus a spec reason code.
+
+    ``detail`` is optional free text for ``unsupported`` (spec 3.2, step 1).
+    """
 
     decision: DecisionKind
     reason: str
     requirement: Requirement | None = None
     rule: LimitRule | None = None
+    detail: str | None = None
 
 
 StateFor = Callable[[str, str], State]
+
+
+def is_insecure_origin(origin: str, policy: Policy) -> bool:
+    """Spec 3.2 step 0: a non-loopback ``http:`` origin the policy does not allow."""
+    parts = urlsplit(origin)
+    if parts.scheme.lower() != "http" or policy.allow_http:
+        return False
+    return (parts.hostname or "").lower() not in LOOPBACK_HOSTS
 
 
 def evaluate(
@@ -377,12 +448,17 @@ def evaluate(
     accepts: Sequence[Mapping[str, Any]],
     x402_version: int = 2,
     state_for: StateFor | None = None,
+    origin: str | None = None,
 ) -> list[Decision]:
-    """Decide every entry of ``accepts``, in the server's order (spec 3.2, step 1).
+    """Decide every entry of ``accepts``, in the server's order (spec 3.2, steps 0 and 1).
 
     ``state_for(network, asset)`` returns the :class:`State` for that pair;
-    without it nothing counts as spent.
+    without it nothing counts as spent. With ``origin``, a non-loopback
+    ``http:`` origin denies every entry with ``insecure-origin`` unless the
+    policy sets ``allowHttp``.
     """
+    if origin is not None and is_insecure_origin(origin, policy):
+        return [Decision("deny", "insecure-origin") for _ in accepts]
     out: list[Decision] = []
     for raw in accepts:
         req = normalize_requirement(raw, x402_version)

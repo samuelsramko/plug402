@@ -2,18 +2,21 @@
 
 Run only with ``PLUG402_E2E=1``. Keys and endpoints come from a git-ignored
 ``.env`` (``python/.env`` or the repository root ``.env``) or the environment;
-they are never printed. The policy allows testnets only, so a server asking
-for a mainnet payment is refused before anything is signed.
+they are never printed. The names are the same in every language (spec section 5):
 
-    PLUG402_E2E_EVM_PRIVATE_KEY=0x...   # a Base Sepolia test key holding test USDC
-    PLUG402_E2E_EVM_URL=https://...     # an x402 v2 endpoint that charges on eip155:84532
-    PLUG402_E2E_SVM_PRIVATE_KEY=...     # base58 Solana devnet keypair holding devnet USDC
-    PLUG402_E2E_SVM_URL=https://...     # an x402 v2 endpoint that charges on Solana devnet
-    PLUG402_E2E_MAX_PER_REQUEST=100000  # optional, atomic units (0.10 USDC)
+    PLUG402_E2E_EVM_PRIVATE_KEY=0x...    # a Base Sepolia test key holding test USDC
+    PLUG402_E2E_EVM_URL=https://...      # an x402 endpoint that charges on eip155:84532
+    PLUG402_E2E_SOLANA_SECRET_KEY=...    # devnet keypair: base58, or a JSON byte array (solana-keygen)
+    PLUG402_E2E_SVM_URL=https://...      # an x402 endpoint that charges on Solana devnet
+    PLUG402_E2E_SOLANA_RPC_URL=https://...  # optional devnet RPC for the official SVM scheme
+
+The policy allows the two testnets only, at most 0.10 USDC a request, so a
+server asking for a mainnet payment is refused before anything is signed.
 """
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -53,15 +56,17 @@ def _need(env: dict[str, str], *names: str) -> list[str]:
     return [env[n] for n in names]
 
 
-def _policy(network: str, asset: str, env: dict[str, str]) -> dict:
-    cap = env.get("PLUG402_E2E_MAX_PER_REQUEST", "100000")
-    return {
-        "version": 1,
-        "networks": [network],
-        "limits": [
-            {"network": network, "asset": asset, "maxPerRequest": cap, "maxPerDay": str(int(cap) * 10)}
-        ],
-    }
+def _policy(network: str, asset: str) -> dict:
+    limit = {"network": network, "asset": asset, "maxPerRequest": "100000", "maxPerDay": "1000000"}
+    return {"version": 1, "networks": [network], "limits": [limit]}
+
+
+def _solana_keypair(secret: str):
+    from solders.keypair import Keypair
+
+    if secret.lstrip().startswith("["):
+        return Keypair.from_bytes(bytes(json.loads(secret)))
+    return Keypair.from_base58_string(secret)
 
 
 def test_base_sepolia_httpx() -> None:
@@ -72,7 +77,7 @@ def test_base_sepolia_httpx() -> None:
 
     env = _env()
     key, url = _need(env, "PLUG402_E2E_EVM_PRIVATE_KEY", "PLUG402_E2E_EVM_URL")
-    auth = X402Auth(Account.from_key(key), _policy(BASE_SEPOLIA, USDC_BASE_SEPOLIA, env))
+    auth = X402Auth(Account.from_key(key), _policy(BASE_SEPOLIA, USDC_BASE_SEPOLIA))
     with httpx.Client(auth=auth, timeout=60) as client:
         r = client.get(url)
     assert r.status_code == 200
@@ -81,16 +86,14 @@ def test_base_sepolia_httpx() -> None:
 
 
 def test_solana_devnet_requests() -> None:
-    from solders.keypair import Keypair
-
     from plug402.requests import x402_session
 
     env = _env()
-    key, url = _need(env, "PLUG402_E2E_SVM_PRIVATE_KEY", "PLUG402_E2E_SVM_URL")
+    secret, url = _need(env, "PLUG402_E2E_SOLANA_SECRET_KEY", "PLUG402_E2E_SVM_URL")
     session = x402_session(
-        Keypair.from_base58_string(key),
-        _policy(SOLANA_DEVNET, USDC_DEVNET, env),
-        svm_rpc_url=env.get("PLUG402_E2E_SVM_RPC_URL"),
+        _solana_keypair(secret),
+        _policy(SOLANA_DEVNET, USDC_DEVNET),
+        svm_rpc_url=env.get("PLUG402_E2E_SOLANA_RPC_URL") or None,
     )
     r = session.get(url, timeout=60)
     assert r.status_code == 200

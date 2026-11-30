@@ -79,6 +79,18 @@ def test_denial_never_calls_the_signer(requests_wire) -> None:
     assert spy.calls == 0 and server.paid_requests == []
 
 
+def test_http_origin_is_refused_unless_allowed(requests_wire) -> None:
+    server = MockX402Server([evm_req()])
+    requests_wire(server)
+    spy = SpyEvmSigner()
+    with pytest.raises(PaymentDenied) as exc:
+        x402_session(spy, POLICY).get("http://api.example.com/v1/report")
+    assert exc.value.reasons == ["insecure-origin"] and spy.calls == 0
+    session = x402_session(EVM_ACCOUNT, {**POLICY, "allowHttp": True})
+    assert session.get("http://api.example.com/v1/report").status_code == 200
+    assert x402_session(EVM_ACCOUNT, POLICY).get("http://localhost:8080/x").status_code == 200
+
+
 def test_ask_approval(requests_wire) -> None:
     server = MockX402Server([evm_req("60000")])
     requests_wire(server)

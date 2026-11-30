@@ -47,6 +47,12 @@ Nothing is paid unless a limit rule covers it (default deny). Amounts are atomic
 
 Pass it as a path, a dict, or a `plug402.Policy`. The full contract, including the decision table, is in [`spec/README.md`](../spec/README.md) and [`spec/policy.schema.json`](../spec/policy.schema.json).
 
+A few rules beyond the limits:
+
+- **HTTPS only by default.** A request to a non-loopback `http:` origin is never paid unless the policy sets `"allowHttp": true` (`http://localhost`, `127.0.0.1` and `::1` are fine).
+- **Recipients.** With a `payTo` allowlist, the main recipient and every `extra.splits[].payTo` must be on it.
+- **What v0.1 pays.** Scheme `exact`, EIP-3009 on EVM (Permit2 and other transfer methods are refused), the x402 payment flows `authorization`, `upfront` and `escrow`, and Solana transaction versions 0 and 1.
+
 ## httpx
 
 `X402Auth` is an `httpx.Auth`, so it works with `httpx.Client` and `httpx.AsyncClient`, new or existing, for every request or just one.
@@ -144,7 +150,13 @@ for receipt in auth.ledger.receipts():
  "decision":"allow","approvedBy":"policy","status":"settled","transaction":"0x…"}
 ```
 
-A receipt is written `pending` before the paid request is sent, so concurrent requests count it against the limits. It then becomes `settled` (`PAYMENT-RESPONSE` with `success: true`) or `failed` (`success: false`, a non-2xx response, or a transport error). The JSONL file is append-only (the last line per `id` wins) and is created with mode `0600`.
+A receipt is written `pending` before the paid request is sent, so concurrent requests count it against the limits. Then:
+
+- `settled` when `PAYMENT-RESPONSE` says `success: true`, whatever the HTTP status (money moved);
+- `failed` when it says `success: false`, on a non-2xx response without `PAYMENT-RESPONSE` (a second `402` included), or on a transport error before any response;
+- still `pending` (and still counting) on `success: false` with `errorReason: "settlement_pending"` (the transaction is recorded) and on a 2xx response without `PAYMENT-RESPONSE`.
+
+`ts` is when the payment was decided and never changes; `network` is always CAIP-2, also for v1 payments, so v1 and v2 share one budget. The JSONL file is append-only (the last line per `id` wins) and is created with mode `0600`.
 
 Receipts hold the **origin only** (scheme, host, port). They never hold the full URL, query, headers, bodies, signatures, payloads or keys.
 
@@ -156,7 +168,7 @@ Receipts hold the **origin only** (scheme, host, port). They never hold the full
 | `PaymentFailed` | the paid retry came back `402` again; `.receipt_id`, `.response` | once, never twice |
 | `PaymentError` | a malformed `402`, or the payment could not be created | — |
 
-Reason codes come from the spec (`invalid-requirement`, `scheme-not-allowed`, `network-not-allowed`, `payto-not-allowed`, `no-limit`, `over-per-request`, `over-daily`, `rate-limited`, `needs-approval`) plus two client-side codes: `no-signer` (no signer for that chain family) and `unsupported` (a transfer method outside v0.1, such as Permit2).
+Reason codes come from the spec: `invalid-requirement`, `scheme-not-allowed`, `unsupported`, `network-not-allowed`, `payto-not-allowed`, `no-limit`, `over-per-request`, `over-daily`, `rate-limited`, `needs-approval`, and `insecure-origin`. `unsupported` also covers entries this client cannot pay (no signer for the chain family, a scheme, transfer method, payment flow or Solana transaction version it does not implement); those carry a free-text `detail`, e.g. `DeniedEntry(index=0, reason="unsupported", detail="no Solana signer configured")`.
 
 A request is retried **once**. A `402` without x402 payment requirements is returned to you unchanged. A request that already carries a payment header is not paid again.
 
@@ -179,7 +191,7 @@ uv venv .venv && uv pip install --python .venv/bin/python -e ".[all]" pytest ruf
 
 Tests are offline: an in-process mock x402 server (v1 and v2, EVM and Solana) and the shared vectors in `spec/vectors/`. Tests use public test keys only (Anvil/Hardhat account #0, and a Solana keypair from a seed of 32 `0x01` bytes).
 
-End-to-end tests against Base Sepolia and Solana devnet run only with `PLUG402_E2E=1`, with keys and endpoints in a git-ignored `.env` (see `tests/test_e2e.py`). Never use a key that holds real funds.
+End-to-end tests against Base Sepolia and Solana devnet run only with `PLUG402_E2E=1`, with keys and endpoints in a git-ignored `.env` under the names every language uses: `PLUG402_E2E_EVM_PRIVATE_KEY`, `PLUG402_E2E_EVM_URL`, `PLUG402_E2E_SOLANA_SECRET_KEY`, `PLUG402_E2E_SVM_URL` and, optionally, `PLUG402_E2E_SOLANA_RPC_URL` (see `tests/test_e2e.py`). Never use a key that holds real funds.
 
 ## License
 

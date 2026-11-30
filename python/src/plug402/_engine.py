@@ -202,10 +202,15 @@ class Payment:
     def complete(self, status_code: int, get_header: GetHeader) -> Receipt:
         """Update the receipt from the paid response (spec 3.3).
 
-        ``settled`` when ``PAYMENT-RESPONSE`` says ``success: true``; ``failed``
-        for ``success: false`` or a non-2xx response; a 2xx response without a
-        ``PAYMENT-RESPONSE`` header leaves the receipt ``pending`` (it still
-        counts against the limits).
+        - ``settled`` when ``PAYMENT-RESPONSE`` says ``success: true``, whatever
+          the HTTP status (money moved);
+        - stays ``pending`` and records the transaction for ``success: false``
+          with ``errorReason: "settlement_pending"`` (non-terminal in x402);
+        - ``failed`` for any other ``success: false``, and for a non-2xx
+          response (a second ``402`` included) without ``PAYMENT-RESPONSE``;
+        - stays ``pending`` on a 2xx response without ``PAYMENT-RESPONSE``.
+
+        A pending receipt keeps counting against the limits.
         """
         if self._done:
             return self.receipt
@@ -214,12 +219,16 @@ class Payment:
             settle = self._engine.http.get_payment_settle_response(get_header)
         except Exception:
             settle = None
-        tx = (settle.transaction or None) if settle is not None else None
-        if settle is not None and settle.success:
+        if settle is None:
+            if 200 <= status_code < 300:
+                return self.receipt
+            return self._update("failed", None)
+        tx = settle.transaction or None
+        if settle.success:
             return self._update("settled", tx)
-        if settle is not None or not 200 <= status_code < 300:
-            return self._update("failed", tx)
-        return self.receipt
+        if settle.error_reason == "settlement_pending":
+            return self._update("pending", tx) if tx else self.receipt
+        return self._update("failed", tx)
 
     def fail(self) -> Receipt:
         """Mark the receipt ``failed`` (transport error before any response)."""
@@ -321,46 +330,57 @@ class Engine:
     def _now(self) -> datetime:
         return datetime.fromtimestamp(self._clock(), tz=timezone.utc)
 
-    def _client_reason(self, offer: Offer, index: int, decision: Decision) -> str | None:
-        """Why this client cannot pay an entry the policy allows, or ``None``."""
+    def _cannot_pay(self, offer: Offer, index: int, decision: Decision) -> str | None:
+        """Why this client cannot pay an entry the policy allows or asks about, or ``None``.
+
+        The answer becomes ``unsupported`` with this text as its detail (spec 3.2, step 1).
+        """
         req = decision.requirement
-        if req is None or req.network is None:
-            return "invalid-requirement"
+        if req is None or req.network is None:  # the policy denies these before we get here
+            return "not a payable requirement"
         if req.scheme != "exact":
-            return "unsupported"
+            return f"scheme {req.scheme!r} is not implemented"
+        extra = _extra(offer.accepts[index])
         family = req.network.split(":", 1)[0]
         if family == "eip155":
             if "evm" not in self._signers:
-                return "no-signer"
-            method = _extra(offer.accepts[index]).get("assetTransferMethod")
-            if method not in (None, "eip3009"):
-                return "unsupported"  # Permit2 and others are outside v0.1
+                return "no EVM signer configured"
+            if extra.get("assetTransferMethod", "eip3009") != "eip3009":
+                return "only the EIP-3009 transfer method is implemented"
         elif family == "solana":
             if "svm" not in self._signers:
-                return "no-signer"
+                return "no Solana signer configured"
+            from x402.mechanisms.svm.utils import resolve_transaction_version
+
+            try:  # the official client builds versions 0 and 1; refuse what it cannot build
+                resolve_transaction_version(dict(extra))
+            except ValueError as e:
+                return f"Solana transaction version: {e}"
         else:
-            return "unsupported"
+            return f"no signer for chain family {family!r}"
         try:
             _typed(offer, index)
-        except Exception:
-            return "invalid-requirement"
+        except Exception as e:
+            return f"the official x402 SDK rejects the entry ({type(e).__name__})"
         return None
 
-    def _decide_all(self, offer: Offer, now: datetime) -> list[Decision]:
+    def _client_check(self, offer: Offer, index: int, d: Decision) -> Decision:
+        if d.decision == "deny":
+            return d
+        why = self._cannot_pay(offer, index, d)
+        if why is None:
+            return d
+        return Decision("deny", "unsupported", d.requirement, d.rule, detail=why)
+
+    def _decide_all(self, offer: Offer, origin: str, now: datetime) -> list[Decision]:
         decisions = evaluate(
             self.policy,
             offer.accepts,
             offer.version,
             lambda network, asset: self.ledger.state(network, asset, now),
+            origin=origin,
         )
-        out: list[Decision] = []
-        for i, d in enumerate(decisions):
-            if d.decision != "deny":
-                why = self._client_reason(offer, i, d)
-                if why is not None:
-                    d = Decision("deny", why, d.requirement, d.rule)
-            out.append(d)
-        return out
+        return [self._client_check(offer, i, d) for i, d in enumerate(decisions)]
 
     def _decide_one(self, offer: Offer, index: int, now: datetime) -> Decision:
         raw = offer.accepts[index]
@@ -368,16 +388,11 @@ class Engine:
         state = None
         if req is not None and req.network is not None:
             state = self.ledger.state(req.network, req.asset, now)
-        d = self.policy.decide(raw, state, offer.version)
-        if d.decision != "deny":
-            why = self._client_reason(offer, index, d)
-            if why is not None:
-                d = Decision("deny", why, d.requirement, d.rule)
-        return d
+        return self._client_check(offer, index, self.policy.decide(raw, state, offer.version))
 
     @staticmethod
     def _denied(decisions: Sequence[Decision]) -> list[DeniedEntry]:
-        return [DeniedEntry(i, d.reason) for i, d in enumerate(decisions)]
+        return [DeniedEntry(i, d.reason, d.detail) for i, d in enumerate(decisions)]
 
     def _reserve(
         self, offer: Offer, index: int, decision: Decision, origin: str, now: datetime, human: bool
@@ -417,7 +432,7 @@ class Engine:
         """Decide; reserve if allowed. Returns (receipt, decisions, ask_index)."""
         with self.ledger.lock():
             now = self._now()
-            decisions = self._decide_all(offer, now)
+            decisions = self._decide_all(offer, origin, now)
             choice = choose(decisions)
             if choice.action == "pay":
                 assert choice.index is not None

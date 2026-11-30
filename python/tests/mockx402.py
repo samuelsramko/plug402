@@ -211,6 +211,7 @@ class MockX402Server:
         version: 2 (``PAYMENT-REQUIRED`` header) or 1 (JSON body).
         repeat_402: answer even a valid paid request with 402 again.
         settle_success: the ``success`` flag in ``PAYMENT-RESPONSE``.
+        settle_error: ``errorReason`` when ``settle_success`` is false.
         paid_status: HTTP status of the paid response.
         settle_header: send a ``PAYMENT-RESPONSE`` header on the paid response.
     """
@@ -219,6 +220,7 @@ class MockX402Server:
     version: int = 2
     repeat_402: bool = False
     settle_success: bool = True
+    settle_error: str = "insufficient_funds"
     paid_status: int = 200
     settle_header: bool = True
     seen: list[dict[str, Any]] = field(default_factory=list)
@@ -286,8 +288,9 @@ class MockX402Server:
         tx = "0x" + "ab" * 32 if "eip155" in network or network.startswith("base") else "5" * 64
         settle = {"success": self.settle_success, "transaction": tx, "network": network}
         if not self.settle_success:
-            settle["errorReason"] = "insufficient_funds"
-            settle["transaction"] = ""
+            settle["errorReason"] = self.settle_error
+            if self.settle_error != "settlement_pending":  # a pending settlement keeps its transaction
+                settle["transaction"] = ""
         name = "PAYMENT-RESPONSE" if self.version == 2 else "X-PAYMENT-RESPONSE"
         out = {name: b64json(settle)} if self.settle_header else {}
         return MockResponse(self.paid_status, out, b'{"report":"sunny"}')
