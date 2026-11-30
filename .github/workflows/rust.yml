@@ -1,0 +1,78 @@
+name: rust
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rust/**"
+      - "spec/**"
+      - ".github/workflows/rust.yml"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "spec/**"
+      - ".github/workflows/rust.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (stable)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (stable, via the runner's rustup)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy (all features, all targets)
+        run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - name: Clippy (core only)
+        run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
+      - name: Build the core without any feature
+        run: cargo build --locked --no-default-features
+      - name: Build each feature on its own
+        run: |
+          for f in alloy solana solana-rpc reqwest; do
+            cargo build --locked --no-default-features --features "$f"
+          done
+      - name: Tests (offline; spec vectors and the mock x402 server; e2e skips without PLUG402_E2E=1)
+        run: cargo test --locked --all-features
+      - name: Docs
+        run: cargo doc --locked --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Package contents
+        run: |
+          cargo package --locked --list --allow-dirty > "$RUNNER_TEMP/package.txt"
+          cat "$RUNNER_TEMP/package.txt"
+          if grep -E '(^|/)\.env|\.jsonl$|^tests/' "$RUNNER_TEMP/package.txt"; then
+            echo "unexpected files in the crate package"
+            exit 1
+          fi
