@@ -87,7 +87,7 @@ For one `PaymentRequirements` entry `r` (amount `a`, after mapping v1 fields to 
 |---|---|---|---|
 | 0 | `r` lacks `scheme`, `network`, `asset`, `payTo` or `maxTimeoutSeconds` (missing, empty or not the right type; `maxTimeoutSeconds` must be a positive integer), or its amount is not a valid amount string | deny | `invalid-requirement` |
 | 1 | `r.scheme` not in `schemes` | deny | `scheme-not-allowed` |
-| 1a | `r.extra.assetTransferMethod` is present and is not `eip3009` (Permit2, ERC-7710 and others are not in v0.1), or `r.extra.paymentFlow` is present and is not one of `authorization`, `upfront`, `escrow` (x402: clients MUST NOT pay unknown flows) | deny | `unsupported` |
+| 1a | `r.extra.assetTransferMethod` is present and is not `eip3009` (Permit2, ERC-7710 and others are not in v0.1), or `r.extra.paymentFlow` is present and is not one of `authorization`, `upfront`, `escrow` (x402: clients MUST NOT pay unknown flows). A JSON `null` counts as absent, as in the official TypeScript SDK | deny | `unsupported` |
 | 2 | `r.network` not in `networks` (or an unknown v1 name) | deny | `network-not-allowed` |
 | 3 | `payTo` is an array and `r.payTo`, or any `r.extra.splits[].payTo` (Solana splits come out of `r.amount`), is not in it | deny | `payto-not-allowed` |
 | 4 | no limit rule matches (`network`, `asset`) | deny | `no-limit` |
