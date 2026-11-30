@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "plug402 selection vectors: choosing among `accepts` (spec/README.md section 3.2). Hand-written in ts/scripts/gen-vectors.mjs and checked against the TypeScript implementation. Each case: policy, x402Version, origin (scheme://host of the request), accepts (the server's list, unchanged), state { spentToday: [{ network, asset, amount }] (per CAIP-2 network and asset, assets compared as in payTo; a pair not listed has spent \"0\"), paymentsLastMinute }, approval (\"absent\": no callback, \"approve\": the callback returns true, \"reject\": it returns false). expected: entries (every entry's index, decision and reason in server order, from the section 3.1 table), approvalRequest (the read-only data the callback receives: scheme, network as CAIP-2, asset, amount in atomic units, payTo, origin; null when the callback is not called), outcome (\"pay\" or \"deny\") and, for pay, paid { index, decision, approvedBy } where approvedBy is \"policy\" for allow and \"human\" for an approved ask. On deny, the language's PaymentDenied error carries { index, reason } for every entry as listed (an unapproved ask keeps reason needs-approval) and nothing is signed.",
+  "description": "plug402 selection vectors: choosing among `accepts` (spec/README.md section 3.2). Hand-written in ts/scripts/gen-vectors.mjs and checked against the TypeScript implementation. Each case: policy, x402Version, origin (scheme://host[:port] of the request; step 0: an http origin whose host is not localhost, 127.0.0.1 or ::1 denies every entry with insecure-origin unless the policy sets allowHttp: true), signers (optional: the chain families the client has signers for, \"eip155\" and/or \"solana\"; absent means both; an entry the policy would allow or ask about on a family without a signer becomes deny / unsupported, step 1), accepts (the server's list, unchanged), state { spentToday: [{ network, asset, amount }] (per CAIP-2 network and asset, assets compared as in payTo; a pair not listed has spent \"0\"), paymentsLastMinute }, approval (\"absent\": no callback, \"approve\": the callback returns true, \"reject\": it returns false). expected: entries (every entry's index, decision and reason in server order: the section 3.1 table, then the client check), approvalRequest (the read-only data the callback receives: scheme, network as CAIP-2, asset, amount in atomic units, payTo, origin; null when the callback is not called), outcome (\"pay\" or \"deny\") and, for pay, paid { index, decision, approvedBy } where approvedBy is \"policy\" for allow and \"human\" for an approved ask. On deny, the language's PaymentDenied error carries { index, reason } for every entry as listed (an unapproved ask keeps reason needs-approval; an implementation may add a free-text detail to unsupported) and nothing is signed.",
   "cases": [
     {
       "name": "single entry within policy",
@@ -1321,6 +1321,457 @@
           "decision": "ask",
           "approvedBy": "human"
         }
+      }
+    },
+    {
+      "name": "insecure origin: plain http to a non-loopback host refuses every entry",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000",
+            "maxPerDay": "1000000",
+            "askAbove": "150000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "origin": "http://api.example.com",
+      "accepts": [
+        {
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "amount": "10000",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x1111111111111111111111111111111111111111",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "name": "USDC",
+            "version": "2"
+          }
+        },
+        {
+          "scheme": "exact",
+          "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+          "amount": "10000",
+          "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+          "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+          }
+        }
+      ],
+      "state": {
+        "spentToday": [],
+        "paymentsLastMinute": 0
+      },
+      "approval": "approve",
+      "expected": {
+        "entries": [
+          {
+            "index": 0,
+            "decision": "deny",
+            "reason": "insecure-origin"
+          },
+          {
+            "index": 1,
+            "decision": "deny",
+            "reason": "insecure-origin"
+          }
+        ],
+        "approvalRequest": null,
+        "outcome": "deny"
+      }
+    },
+    {
+      "name": "http://localhost is loopback, not an insecure origin",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000",
+            "maxPerDay": "1000000",
+            "askAbove": "150000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "origin": "http://localhost:4021",
+      "accepts": [
+        {
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "amount": "10000",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x1111111111111111111111111111111111111111",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "name": "USDC",
+            "version": "2"
+          }
+        }
+      ],
+      "state": {
+        "spentToday": [],
+        "paymentsLastMinute": 0
+      },
+      "approval": "absent",
+      "expected": {
+        "entries": [
+          {
+            "index": 0,
+            "decision": "allow",
+            "reason": "within-policy"
+          }
+        ],
+        "approvalRequest": null,
+        "outcome": "pay",
+        "paid": {
+          "index": 0,
+          "decision": "allow",
+          "approvedBy": "policy"
+        }
+      }
+    },
+    {
+      "name": "http://127.0.0.1 is loopback, not an insecure origin",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000",
+            "maxPerDay": "1000000",
+            "askAbove": "150000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "origin": "http://127.0.0.1:8080",
+      "accepts": [
+        {
+          "scheme": "exact",
+          "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+          "amount": "10000",
+          "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+          "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+          }
+        }
+      ],
+      "state": {
+        "spentToday": [],
+        "paymentsLastMinute": 0
+      },
+      "approval": "absent",
+      "expected": {
+        "entries": [
+          {
+            "index": 0,
+            "decision": "allow",
+            "reason": "within-policy"
+          }
+        ],
+        "approvalRequest": null,
+        "outcome": "pay",
+        "paid": {
+          "index": 0,
+          "decision": "allow",
+          "approvedBy": "policy"
+        }
+      }
+    },
+    {
+      "name": "allowHttp: true allows a plain http origin",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000",
+            "maxPerDay": "1000000",
+            "askAbove": "150000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3,
+        "allowHttp": true
+      },
+      "x402Version": 2,
+      "origin": "http://api.example.com",
+      "accepts": [
+        {
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "amount": "10000",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x1111111111111111111111111111111111111111",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "name": "USDC",
+            "version": "2"
+          }
+        }
+      ],
+      "state": {
+        "spentToday": [],
+        "paymentsLastMinute": 0
+      },
+      "approval": "absent",
+      "expected": {
+        "entries": [
+          {
+            "index": 0,
+            "decision": "allow",
+            "reason": "within-policy"
+          }
+        ],
+        "approvalRequest": null,
+        "outcome": "pay",
+        "paid": {
+          "index": 0,
+          "decision": "allow",
+          "approvedBy": "policy"
+        }
+      }
+    },
+    {
+      "name": "no signer for the chain: unsupported, the next entry is paid",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000",
+            "maxPerDay": "1000000",
+            "askAbove": "150000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "origin": "https://api.example.com",
+      "signers": [
+        "eip155"
+      ],
+      "accepts": [
+        {
+          "scheme": "exact",
+          "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+          "amount": "10000",
+          "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+          "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+          }
+        },
+        {
+          "scheme": "exact",
+          "network": "eip155:84532",
+          "amount": "10000",
+          "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+          "payTo": "0x1111111111111111111111111111111111111111",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "name": "USDC",
+            "version": "2"
+          }
+        }
+      ],
+      "state": {
+        "spentToday": [],
+        "paymentsLastMinute": 0
+      },
+      "approval": "absent",
+      "expected": {
+        "entries": [
+          {
+            "index": 0,
+            "decision": "deny",
+            "reason": "unsupported"
+          },
+          {
+            "index": 1,
+            "decision": "allow",
+            "reason": "within-policy"
+          }
+        ],
+        "approvalRequest": null,
+        "outcome": "pay",
+        "paid": {
+          "index": 1,
+          "decision": "allow",
+          "approvedBy": "policy"
+        }
+      }
+    },
+    {
+      "name": "unsupported is checked after the policy; an unpayable ask never reaches the callback",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000",
+            "maxPerDay": "1000000",
+            "askAbove": "150000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "origin": "https://api.example.com",
+      "signers": [
+        "eip155"
+      ],
+      "accepts": [
+        {
+          "scheme": "exact",
+          "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+          "amount": "300000",
+          "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+          "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+          }
+        },
+        {
+          "scheme": "exact",
+          "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+          "amount": "160000",
+          "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+          "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+          "maxTimeoutSeconds": 60,
+          "extra": {
+            "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+          }
+        }
+      ],
+      "state": {
+        "spentToday": [],
+        "paymentsLastMinute": 0
+      },
+      "approval": "approve",
+      "expected": {
+        "entries": [
+          {
+            "index": 0,
+            "decision": "deny",
+            "reason": "over-per-request"
+          },
+          {
+            "index": 1,
+            "decision": "deny",
+            "reason": "unsupported"
+          }
+        ],
+        "approvalRequest": null,
+        "outcome": "deny"
       }
     }
   ]

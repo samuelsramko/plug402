@@ -29,11 +29,18 @@ function stateFor(c) {
   };
 }
 
+const familiesOf = c => c.signers ?? ["eip155", "solana"];
+
 for (const c of vectors.cases) {
   test(`selection vector (decisions): ${c.name}`, () => {
-    const selection = selectRequirement(parsePolicy(c.policy), c.accepts, c.x402Version, { state: stateFor(c) });
+    const families = familiesOf(c);
+    const selection = selectRequirement(parsePolicy(c.policy), c.accepts, c.x402Version, {
+      state: stateFor(c),
+      origin: c.origin,
+      unsupported: r => (families.includes(r.network.split(":")[0]) ? undefined : "no signer"),
+    });
     assert.deepEqual(
-      selection.entries.map(e => ({ ...e })),
+      selection.entries.map(e => ({ index: e.index, decision: e.decision, reason: e.reason })),
       c.expected.entries,
     );
   });
@@ -81,8 +88,12 @@ for (const c of vectors.cases) {
             assert.ok(Object.isFrozen(request));
             return c.approval === "approve";
           };
+    const families = familiesOf(c);
     const pay = wrapFetch(server.fetch, {
-      signers: { evm, svm },
+      signers: {
+        ...(families.includes("eip155") ? { evm } : {}),
+        ...(families.includes("solana") ? { svm } : {}),
+      },
       policy: c.policy,
       ledger,
       approve,
@@ -109,7 +120,7 @@ for (const c of vectors.cases) {
       await assert.rejects(pay(`${c.origin}/premium-data`), err => {
         assert.ok(err instanceof PaymentDenied, String(err));
         assert.deepEqual(
-          err.entries.map(e => ({ ...e })),
+          err.entries.map(e => ({ index: e.index, reason: e.reason })),
           c.expected.entries.map(e => ({ index: e.index, reason: e.reason })),
         );
         return true;

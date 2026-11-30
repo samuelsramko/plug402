@@ -108,18 +108,30 @@ test("v1: a second 402 carries the reason in the body", async () => {
   assert.equal(ledger.list()[0].status, "failed");
 });
 
-for (const [mode, status, expected] of [
-  ["settle-false", 200, "failed"],
-  ["server-error", 500, "failed"],
-  ["no-settle-header", 200, "pending"],
+for (const [mode, status, expected, transaction] of [
+  ["settle-false", 200, "failed", null],
+  ["settlement-pending", 200, "pending", "tx-pending"],
+  ["server-error-settled", 500, "settled", "tx-pending"],
+  ["server-error", 500, "failed", null],
+  ["no-settle-header", 200, "pending", null],
 ]) {
   test(`settlement: ${mode} -> receipt ${expected}, response returned`, async () => {
-    const { pay, ledger } = await setup({ accepts: [evmReq()], mode });
+    const { pay, ledger } = await setup({ accepts: [evmReq()], mode, transaction: "tx-pending" });
     const response = await pay(URL_PAID);
     assert.equal(response.status, status);
-    assert.equal(ledger.list()[0].status, expected);
+    const [receipt] = ledger.list();
+    assert.equal(receipt.status, expected);
+    assert.equal(receipt.transaction, transaction);
   });
 }
+
+test("settlement_pending keeps counting toward the limits", async () => {
+  const policy = { ...POLICY, limits: [{ network: "eip155:84532", asset: "*", maxPerRequest: "10000", maxPerDay: "10000" }] };
+  const ledger = new MemoryLedger();
+  const first = await setup({ accepts: [evmReq()], policy, ledger, mode: "settlement-pending" });
+  await first.pay(URL_PAID);
+  await assert.rejects(first.pay(URL_PAID), err => err instanceof PaymentDenied && err.entries[0].reason === "over-daily");
+});
 
 test("a transport error on the paid request marks the receipt failed and rethrows", async () => {
   const { pay, ledger, evm } = await setup({ accepts: [evmReq()], mode: "network-error" });
@@ -334,31 +346,122 @@ test("a request that already carries a payment header is passed through, never p
   assert.equal(ledger.list().length, 0);
 });
 
-test("unsupported entries are skipped: Permit2, Solana splits, unknown paymentFlow, no signer", async () => {
+test("unsupported (step 1a): Permit2 and unknown payment flows are skipped; known flows are paid", async () => {
+  const extra = more => ({ extra: { name: "USDC", version: "2", ...more } });
   const accepts = [
-    evmReq("10000", { extra: { name: "USDC", version: "2", assetTransferMethod: "permit2" } }),
-    solReq("10000", { extra: { feePayer: solReq().extra.feePayer, splits: [{ payTo: "11111111111111111111111111111112", amount: "1" }] } }),
-    evmReq("10000", { extra: { name: "USDC", version: "2", paymentFlow: "escrow" } }),
-    evmReq("20000", { extra: { name: "USDC", version: "2", assetTransferMethod: "eip3009", paymentFlow: "upfront" } }),
+    evmReq("10000", extra({ assetTransferMethod: "permit2" })),
+    evmReq("10000", extra({ paymentFlow: "layaway" })),
+    evmReq("20000", extra({ assetTransferMethod: "eip3009", paymentFlow: "upfront" })),
   ];
   const { server, pay } = await setup({ accepts });
   assert.equal((await pay(URL_PAID)).status, 200);
-  assert.deepEqual(server.state.payloads[0].accepted, accepts[3]);
+  assert.deepEqual(server.state.payloads[0].accepted, accepts[2]);
 
+  const only = await setup({ accepts: accepts.slice(0, 2) });
+  await assert.rejects(only.pay(URL_PAID), err => {
+    assert.deepEqual(err.entries.map(e => e.reason), ["unsupported", "unsupported"]);
+    return true;
+  });
+  assert.equal(only.evm.calls, 0);
+});
+
+test("unsupported (client check, after the policy): no signer for the chain, with a detail", async () => {
   const evmOnly = createMockX402Server({ accepts: [solReq(), evmReq()] });
-  const evm = spyEvmSigner();
-  const payEvm = wrapFetch(evmOnly.fetch, { signers: { evm }, policy: POLICY });
+  const payEvm = wrapFetch(evmOnly.fetch, { signers: { evm: spyEvmSigner() }, policy: POLICY });
   assert.equal((await payEvm(URL_PAID)).status, 200);
   assert.equal(evmOnly.state.payloads[0].accepted.network, "eip155:84532");
 
-  const solOnly = createMockX402Server({ accepts: [solReq()] });
+  // The policy's reason comes first: the over-limit entry reports over-per-request.
+  const solOnly = createMockX402Server({ accepts: [solReq("10000"), solReq("999999999")] });
   const payNone = wrapFetch(solOnly.fetch, { signers: { evm: spyEvmSigner() }, policy: POLICY });
-  await assert.rejects(payNone(URL_PAID), err => err instanceof PaymentDenied && err.entries[0].reason === "unsupported");
+  await assert.rejects(payNone(URL_PAID), err => {
+    assert.ok(err instanceof PaymentDenied);
+    assert.deepEqual(err.entries.map(e => ({ ...e })), [
+      { index: 0, reason: "unsupported", detail: "no signer for solana" },
+      { index: 1, reason: "over-per-request" },
+    ]);
+    return true;
+  });
 });
 
-test("a 402 that is not x402 is an error; nothing signed", async () => {
+test("a scheme the policy allows but this client does not implement is unsupported", async () => {
+  const policy = { ...POLICY, schemes: ["exact", "upto"] };
+  const { pay, evm } = await setup({ accepts: [evmReq("10000", { scheme: "upto" })], policy });
+  await assert.rejects(pay(URL_PAID), err => err.entries?.[0].detail === "scheme upto is not implemented");
+  assert.equal(evm.calls, 0);
+});
+
+test("unsupported: no Solana transaction version in common with the facilitator", async () => {
+  const v1Only = solReq("10000", { extra: { feePayer: solReq().extra.feePayer, transactionVersions: [1] } });
+  const server = createMockX402Server({ accepts: [v1Only] });
+  const svm = await spySvmSigner();
+  const pay = wrapFetch(server.fetch, { signers: { svm }, policy: POLICY, svm: { ...SVM_CONFIG, transactionVersions: [0] } });
+  await assert.rejects(pay(URL_PAID), err => err.entries?.[0].detail === "no common Solana transaction version");
+  assert.equal(svm.calls, 0);
+});
+
+test("Solana splits: payto-not-allowed for an unlisted recipient; else unsupported by @x402/svm 2.32", async () => {
+  const SPLIT = "BPFLoaderUpgradeab1e11111111111111111111111";
+  const split = solReq("10000", { extra: { feePayer: solReq().extra.feePayer, splits: [{ payTo: SPLIT, amount: "1000" }] } });
+  const blocked = await setup({ accepts: [split], policy: { ...POLICY, payTo: [solReq().payTo] } });
+  await assert.rejects(blocked.pay(URL_PAID), err => err instanceof PaymentDenied && err.entries[0].reason === "payto-not-allowed");
+  assert.equal(blocked.svm.calls, 0);
+
+  for (const entry of [split, solReq("10000", { extra: { feePayer: solReq().extra.feePayer, ataCreationRequired: true } })]) {
+    const listed = await setup({ accepts: [entry], policy: { ...POLICY, payTo: [solReq().payTo, SPLIT] } });
+    await assert.rejects(listed.pay(URL_PAID), err => err instanceof PaymentDenied && err.entries[0].reason === "unsupported");
+    assert.equal(listed.svm.calls, 0);
+  }
+  const empty = await setup({ accepts: [solReq("10000", { extra: { feePayer: solReq().extra.feePayer, splits: [] } })] });
+  assert.equal((await empty.pay(URL_PAID)).status, 200);
+});
+
+test("insecure origin: plain http to a non-loopback host is refused unless allowHttp", async () => {
+  const denied = await setup({ accepts: [evmReq(), solReq()] });
+  await assert.rejects(denied.pay("http://api.example.com/premium-data"), err => {
+    assert.ok(err instanceof PaymentDenied);
+    assert.deepEqual(err.entries.map(e => ({ ...e })), [
+      { index: 0, reason: "insecure-origin" },
+      { index: 1, reason: "insecure-origin" },
+    ]);
+    return true;
+  });
+  assert.equal(denied.evm.calls + denied.svm.calls, 0);
+
+  for (const url of ["http://localhost:4021/x", "http://127.0.0.1:8080/x", "http://[::1]:3000/x"]) {
+    const loopback = await setup({ accepts: [evmReq()] });
+    assert.equal((await loopback.pay(url)).status, 200, url);
+    assert.equal(loopback.ledger.list()[0].origin, new URL(url).origin);
+  }
+
+  const allowed = await setup({ accepts: [evmReq()], policy: { ...POLICY, allowHttp: true } });
+  assert.equal((await allowed.pay("http://api.example.com/premium-data")).status, 200);
+});
+
+test("a 402 without x402 data is returned unchanged; nothing signed", async () => {
   const evm = spyEvmSigner();
-  const pay = wrapFetch(async () => new Response("pay me", { status: 402 }), { signers: { evm }, policy: POLICY });
+  const big = "x".repeat(2 * 1024 * 1024);
+  for (const make of [
+    () => new Response("pay me", { status: 402 }),
+    () => Response.json({ error: "payment required", x402Version: 2 }, { status: 402 }),
+    () => new Response(big, { status: 402 }),
+  ]) {
+    const ledger = new MemoryLedger();
+    const pay = wrapFetch(async () => make(), { signers: { evm }, policy: POLICY, ledger });
+    const response = await pay(URL_PAID);
+    assert.equal(response.status, 402);
+    assert.ok((await response.text()).length > 0, "body still readable");
+    assert.equal(ledger.list().length, 0);
+  }
+  assert.equal(evm.calls, 0);
+});
+
+test("a malformed PAYMENT-REQUIRED header is an error; nothing signed", async () => {
+  const evm = spyEvmSigner();
+  const pay = wrapFetch(async () => new Response("", { status: 402, headers: { "PAYMENT-REQUIRED": "not base64 json!" } }), {
+    signers: { evm },
+    policy: POLICY,
+  });
   await assert.rejects(pay(URL_PAID), /payment requirements/);
   assert.equal(evm.calls, 0);
 });

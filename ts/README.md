@@ -69,7 +69,7 @@ const svm = await fromWeb3jsKeypair(Keypair.fromSecretKey(secret)); // or fromWe
 const pay = wrapFetch(fetch, { signers: { svm }, policy, svm: { transactionVersions: [0] } });
 ```
 
-`fromWeb3jsWallet` refuses a wallet that changes the transaction message. web3.js v1 reads version-0 transactions only, hence `transactionVersions: [0]`.
+`fromWeb3jsWallet` refuses a wallet that changes the transaction message. web3.js v1 reads version-0 transactions only, hence `transactionVersions: [0]`. The adapters target web3.js 1.x (`^1.95`); the Kit-based web3.js 3.x is untested.
 
 Pass both signers to pay on either chain: `signers: { evm, svm }`. Solana options for the official client (`rpcUrl`, `transactionVersions`) go in `svm`.
 
@@ -92,6 +92,8 @@ The policy format is shared by every plug402 language: [`spec/README.md`](../spe
 ```
 
 - **Default deny.** A payment that no limit rule covers is refused.
+- **HTTPS only by default.** For an `http:` origin whose host is not `localhost`, `127.0.0.1` or `::1`, every entry is refused with `insecure-origin`. Set `"allowHttp": true` to allow it.
+- `payTo` (an allowlist, or `null` for any) also applies to every Solana `extra.splits[].payTo`.
 - Amounts are atomic units as decimal strings (`"100000"` is 0.10 USDC) and are compared as `BigInt`.
 - Each `accepts` entry gets `allow`, `ask` or `deny` with a reason code. plug402 pays the first `allow` in the server's order. If there is none, it calls `approve` with the first `ask`:
 
@@ -103,7 +105,9 @@ const pay = wrapFetch(fetch, {
 ```
 
 Only `true` approves. Without a callback, `ask` means no.
-- If nothing can be paid, `PaymentDenied` is thrown with `entries: [{ index, reason }]` for every entry, and nothing is signed.
+After approval the entry is decided again with the current state, because the limits may have filled while you decided.
+- An entry the policy would pay but this client cannot (no signer for its chain, or a term it does not implement) is refused with `unsupported` and a `detail`.
+- If nothing can be paid, `PaymentDenied` is thrown with `entries: [{ index, reason, detail? }]` for every entry, and nothing is signed.
 
 ## Receipts
 
@@ -113,15 +117,20 @@ Every payment gets a receipt in the ledger. The default ledger is in memory (`pa
 {"v":1,"id":"5f0c…","ts":"2026-11-30T12:00:00.000Z","origin":"https://api.example.com","network":"eip155:84532","asset":"0x036C…","amount":"10000","payTo":"0x…","scheme":"exact","x402Version":2,"decision":"allow","approvedBy":"policy","status":"settled","transaction":"0x…"}
 ```
 
-- A receipt is written `pending` before the paid request is sent, so concurrent requests count it. It then becomes `settled` (a settlement header with `success: true`) or `failed` (`success: false`, a non-2xx response, or a transport error).
-- `origin` is the scheme, host and port only. Receipts never hold URLs, queries, headers, bodies, signatures or payloads.
-- Daily budgets use non-failed receipts on the current UTC day for the same network and asset. The rate limit counts non-failed receipts in the last 60 seconds.
+- A receipt is written `pending` before the paid request is sent, so concurrent requests count it. Then:
+  - `settled` when the settlement header (`PAYMENT-RESPONSE`, v1 `X-PAYMENT-RESPONSE`) says `success: true`, whatever the HTTP status;
+  - stays `pending`, with the transaction recorded, on `success: false` with `errorReason: "settlement_pending"`;
+  - `failed` on any other `success: false`, a non-2xx response without the header, a second `402`, or a transport error;
+  - stays `pending` on a 2xx without the header, and keeps counting toward the limits.
+- `ts` is when the payment was decided and never changes. `origin` is the scheme, host and port (default ports dropped) of the URL that answered `402`. Receipts never hold URLs, queries, headers, bodies, signatures or payloads. v1 payments store the CAIP-2 network.
+- Daily budgets use non-failed receipts on the current UTC day for the same network and asset. The rate limit counts non-failed receipts with `now - ts < 60 s`.
 - A ledger is any object with `put(receipt)` and `list()`, sync or async.
 
 ## Errors
 
 - `PaymentDenied`: nothing could be paid under the policy. Nothing was signed.
 - `PaymentFailed`: the server answered `402` again after the payment. plug402 does not pay a second time. The error has `status`, `reason` (the server's error code), `receiptId` and `response`.
+- A `402` without x402 data (no `PAYMENT-REQUIRED` header and no v1 JSON body) is returned to you unchanged. A malformed `PAYMENT-REQUIRED` header is an error.
 
 ## How the policy runs before signing
 
@@ -135,9 +144,10 @@ The SDK's own default spend controls are turned off (`setSpendControls(false)`),
 
 ## Limits (v0.1)
 
-- Scheme `exact` only. On EVM only EIP-3009: entries with `extra.assetTransferMethod` other than `eip3009` (Permit2) are refused with `unsupported`. On Solana, entries with `extra.splits` are refused with `unsupported`, because a `payTo` allowlist cannot vouch for split recipients. Entries with an unknown `extra.paymentFlow`, or on a chain without a signer, are refused the same way.
+- Scheme `exact` only. EVM uses EIP-3009 only. The policy refuses `extra.assetTransferMethod` other than `eip3009` (Permit2 and others) and an `extra.paymentFlow` other than `authorization`, `upfront` or `escrow` with `unsupported`. A JSON `null` counts as absent.
+- Solana `extra.splits` and `extra.ataCreationRequired: true` are refused with `unsupported`, after the `payTo` allowlist check, because the official client in `@x402/svm` 2.32 does not build them yet.
+- Entries on a chain without a signer, or on a Solana transaction version this client and the facilitator do not share, are refused with `unsupported` and a `detail`.
 - v1 networks: `base`, `base-sepolia`, `solana`, `solana-devnet`. Receipts store the CAIP-2 id.
-- A `2xx` without a settlement header leaves the receipt `pending`, so it keeps counting toward the limits.
 - `JsonlLedger` serializes writes within one process. It does not coordinate several processes that share one file.
 - The main entry runs in browsers too, except `JsonlLedger` and `loadPolicy`, which need Node.js.
 

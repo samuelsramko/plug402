@@ -34,7 +34,7 @@ import {
   type PaymentRequired,
   type SchemeNetworkClient,
 } from "@x402/fetch";
-import { decodePaymentRequiredHeader } from "@x402/core/http";
+import { decodePaymentRequiredHeader, MAX_CONTROL_PLANE_RESPONSE_BYTES } from "@x402/core/http";
 import { PaymentDenied, PaymentFailed, type DeniedEntry } from "./errors.js";
 import {
   ledgerState,
@@ -125,27 +125,87 @@ function buildSchemes(signers: Signers, svmConfig: ClientSvmConfig | undefined):
   return { v2, v1, evm: Boolean(signers.evm), svm: Boolean(signers.svm) };
 }
 
-/** Payment flows an `exact` client can build (official spec section 6.1). */
-const PAYMENT_FLOWS = new Set([undefined, null, "authorization", "upfront"]);
+/**
+ * The client check (spec section 3.2, step 1), run on entries the policy would
+ * allow or ask about: a signer for the entry's chain family, the `exact`
+ * scheme, and a Solana transaction version both this client and the
+ * facilitator accept. Transfer methods and payment flows are step 1a of the
+ * decision table.
+ */
+function unsupportedWith(schemes: SchemeSet, svmConfig: ClientSvmConfig | undefined) {
+  const clientVersions: readonly number[] = svmConfig?.transactionVersions ?? [0, 1];
+  return (r: NormalizedRequirement & { network: string }): string | undefined => {
+    const family = r.network.split(":")[0];
+    if (family === "eip155" && !schemes.evm) return "no signer for eip155";
+    if (family === "solana" && !schemes.svm) return "no signer for solana";
+    if (family !== "eip155" && family !== "solana") return `no signer for ${family}`;
+    if (r.scheme !== "exact") return `scheme ${r.scheme} is not implemented`;
+    if (family === "solana") {
+      // Payment terms the installed @x402/svm (2.32) does not build; its client
+      // would sign one full transfer to payTo, which the facilitator rejects.
+      const splits = r.extra.splits;
+      if (splits !== undefined && splits !== null && !(Array.isArray(splits) && splits.length === 0)) {
+        return "extra.splits is not implemented by the installed @x402/svm";
+      }
+      if (r.extra.ataCreationRequired === true) {
+        return "extra.ataCreationRequired is not implemented by the installed @x402/svm";
+      }
+      const advertised = r.extra.transactionVersions ?? [0];
+      if (!Array.isArray(advertised) || advertised.some(v => v !== 0 && v !== 1)) {
+        return "invalid extra.transactionVersions";
+      }
+      if (!advertised.some(v => clientVersions.includes(v))) return "no common Solana transaction version";
+    }
+    return undefined;
+  };
+}
+
+/** Thrown inside the wrapped fetch to hand a 402 without x402 data back unchanged. */
+class NotX402 {
+  constructor(readonly response: Response) {}
+}
 
 /**
- * Whether this add-on can pay an entry: a signer for its namespace, the
- * EIP-3009 transfer method on EVM, no `extra.splits` on Solana (v0.1 scope).
+ * Reads at most `limit` bytes of a clone of the body; undefined when it is
+ * longer. The cancel of the clone's branch is not awaited: a tee branch's
+ * cancel settles only once the other branch is cancelled or the source ends,
+ * and the original body is still unread here.
  */
-function payableWith(schemes: SchemeSet) {
-  return (raw: unknown, r: NormalizedRequirement): boolean => {
-    const extra = ((raw as { extra?: unknown }).extra ?? {}) as Record<string, unknown>;
-    if (typeof extra !== "object" || extra === null) return false;
-    if (!PAYMENT_FLOWS.has(extra.paymentFlow as string | undefined)) return false;
-    if (isEvmNetwork(r.network)) {
-      return schemes.evm && (extra.assetTransferMethod === undefined || extra.assetTransferMethod === "eip3009");
+async function peekText(response: Response, limit: number): Promise<string | undefined> {
+  const reader = response.clone().body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > limit) {
+      reader.cancel().catch(() => undefined);
+      return undefined;
     }
-    if (r.network?.startsWith("solana:")) {
-      const splits = extra.splits;
-      return schemes.svm && (splits === undefined || (Array.isArray(splits) && splits.length === 0));
-    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+/** Whether a 402 carries x402 data: a PAYMENT-REQUIRED header, or a v1 JSON body. */
+async function isX402(response: Response): Promise<boolean> {
+  if (response.headers.has("PAYMENT-REQUIRED")) return true;
+  try {
+    const text = await peekText(response, MAX_CONTROL_PLANE_RESPONSE_BYTES);
+    if (text === undefined) return false;
+    const body = JSON.parse(text) as unknown;
+    return typeof body === "object" && body !== null && (body as { x402Version?: unknown }).x402Version === 1;
+  } catch {
     return false;
-  };
+  }
 }
 
 const locks = new WeakMap<object, Promise<void>>();
@@ -172,17 +232,36 @@ interface Attempt {
   signed: boolean;
 }
 
-function settleHeader(headers: Headers): { success: boolean; transaction: string | null } | undefined {
+interface Settlement {
+  readonly success: boolean;
+  readonly transaction: string | null;
+  readonly errorReason?: string;
+}
+
+function settleHeader(headers: Headers): Settlement | undefined {
   const value = headers.get("PAYMENT-RESPONSE") ?? headers.get("X-PAYMENT-RESPONSE");
   if (!value) return undefined;
   try {
     const settle = decodePaymentResponseHeader(value);
     if (typeof settle.success !== "boolean") return undefined;
     const tx = typeof settle.transaction === "string" && settle.transaction.length > 0 ? settle.transaction : null;
-    return { success: settle.success, transaction: tx };
+    return typeof settle.errorReason === "string"
+      ? { success: settle.success, transaction: tx, errorReason: settle.errorReason }
+      : { success: settle.success, transaction: tx };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Receipt status after the paid request (spec section 3.3): the settlement
+ * header decides when present (`settlement_pending` is not terminal); without
+ * it, a second 402 or another non-2xx fails and a 2xx stays pending.
+ */
+function statusAfter(response: Response, settle: Settlement | undefined): ReceiptStatus {
+  if (settle?.success === true) return "settled";
+  if (settle?.success === false) return settle.errorReason === "settlement_pending" ? "pending" : "failed";
+  return response.ok ? "pending" : "failed";
 }
 
 function serverReason(response: Response, paymentRequiredBody: string | undefined): string | undefined {
@@ -211,9 +290,12 @@ function serverReason(response: Response, paymentRequiredBody: string | undefine
  *
  * - Nothing is signed unless the policy allows the entry, or it asks and the
  *   approval callback returns `true`. Otherwise `PaymentDenied` is thrown.
+ * - Non-loopback `http:` origins are refused (`insecure-origin`) unless the
+ *   policy sets `allowHttp: true`.
  * - A request is paid at most once. A second `402` throws `PaymentFailed`.
+ *   A `402` without x402 data is returned unchanged.
  * - A `pending` receipt is written before the paid request is sent and updated
- *   to `settled` or `failed` from the response.
+ *   from the response (spec section 3.3).
  */
 export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): PaidFetch {
   if (typeof fetchImpl !== "function") throw new TypeError("plug402: wrapFetch needs a fetch function");
@@ -226,7 +308,7 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
     throw new TypeError("plug402: wrapFetch needs at least one signer (signers.evm or signers.svm)");
   }
   const schemes = buildSchemes(signers, options.svm);
-  const payable = payableWith(schemes);
+  const unsupported = unsupportedWith(schemes, options.svm);
 
   async function reserve(
     attempt: Attempt,
@@ -256,13 +338,18 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
     attempt.receipt = receipt;
   }
 
+  /** Moves a pending receipt to its next status; `ts` never changes. */
   async function finish(attempt: Attempt, status: ReceiptStatus, transaction: string | null): Promise<void> {
     const receipt = attempt.receipt;
     if (!receipt || receipt.status !== "pending") return;
+    if (status === "pending" && transaction === receipt.transaction) return;
     const updated: Receipt = { ...receipt, status, transaction };
     attempt.receipt = updated;
     await ledger.put(updated);
   }
+
+  const denied = (entries: readonly EntryResult[]): DeniedEntry[] =>
+    entries.map(e => (e.detail ? { index: e.index, reason: e.reason, detail: e.detail } : { index: e.index, reason: e.reason }));
 
   /** Decide, ask, reserve. Throws PaymentDenied when nothing may be paid. */
   async function authorize(paymentRequired: PaymentRequired, origin: string, attempt: Attempt): Promise<void> {
@@ -273,7 +360,7 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
 
     const first = await withLock(ledger, async () => {
       const receipts = await ledger.list();
-      const selection = selectRequirement(policy, accepts, x402Version, { state: stateAt(receipts), payable });
+      const selection = selectRequirement(policy, accepts, x402Version, { state: stateAt(receipts), origin, unsupported });
       const pick = selection.pick;
       if (pick?.decision === "allow") {
         const r = normalizeRequirement(accepts[pick.index], x402Version) as NormalizedRequirement & { network: string };
@@ -283,10 +370,9 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
     });
     if (attempt.receipt) return;
 
-    const entries: DeniedEntry[] = first.entries.map(e => ({ index: e.index, reason: e.reason }));
     const pick = first.pick;
-    if (!pick) throw new PaymentDenied(entries);
-    if (!approve) throw new PaymentDenied(entries, "absent");
+    if (!pick) throw new PaymentDenied(denied(first.entries));
+    if (!approve) throw new PaymentDenied(denied(first.entries), "absent");
 
     const raw = accepts[pick.index] as object;
     const r = normalizeRequirement(raw, x402Version) as NormalizedRequirement & { network: string };
@@ -299,10 +385,10 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
       origin,
     });
     const approved = (await approve(request)) === true;
-    if (!approved) throw new PaymentDenied(entries, "rejected");
+    if (!approved) throw new PaymentDenied(denied(first.entries), "rejected");
 
-    // Re-check the approved entry against fresh state: other payments may have
-    // landed while the human was deciding.
+    // Decide the approved entry again with the current state (spec section 3.2,
+    // step 3): other payments may have landed while the human was deciding.
     await withLock(ledger, async () => {
       const receipts = await ledger.list();
       const again = decideNormalized(policy, r, stateAt(receipts));
@@ -310,7 +396,7 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
         const updated: EntryResult[] = first.entries.map(e =>
           e.index === pick.index ? { index: e.index, decision: "deny", reason: again.reason } : e,
         );
-        throw new PaymentDenied(updated.map(e => ({ index: e.index, reason: e.reason })));
+        throw new PaymentDenied(denied(updated));
       }
       await reserve(attempt, raw, r, origin, "ask");
     });
@@ -322,7 +408,6 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
     if (request.headers.has("PAYMENT-SIGNATURE") || request.headers.has("X-PAYMENT")) {
       return fetchImpl(request);
     }
-    const origin = originOf(request.url);
     const attempt: Attempt = { signed: false };
 
     const client = new x402Client((_version, requirements) => {
@@ -343,30 +428,43 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
       return undefined;
     });
 
-    const http = new x402HTTPClient(client).onPaymentRequired(async ({ paymentRequired }) => {
+    // requestUrl is the URL that answered 402 (after redirects): its origin is
+    // checked (insecure-origin) and recorded on the receipt.
+    const http = new x402HTTPClient(client).onPaymentRequired(async ({ paymentRequired, requestUrl }) => {
       if (attempt.receipt) throw new Error("plug402: this request was already paid once");
-      await authorize(paymentRequired, origin, attempt);
+      await authorize(paymentRequired, originOf(requestUrl || request.url), attempt);
     });
+
+    // A 402 without x402 data goes back to the caller unchanged (spec section 2).
+    let first = true;
+    const guardedFetch: FetchLike = async (input, init) => {
+      const response = await fetchImpl(input, init);
+      if (first) {
+        first = false;
+        if (response.status === 402 && !(await isX402(response))) throw new NotX402(response);
+      }
+      return response;
+    };
 
     let response: Response;
     try {
-      response = await wrapFetchWithPayment(fetchImpl, http)(request);
+      response = await wrapFetchWithPayment(guardedFetch, http)(request);
     } catch (error) {
+      if (error instanceof NotX402) return error.response;
       await finish(attempt, "failed", null);
       throw error;
     }
     if (!attempt.receipt) return response; // no payment was made
 
     const receiptId = attempt.receipt.id;
+    const settle = settleHeader(response.headers);
+    const status = statusAfter(response, settle);
+    await finish(attempt, status, settle?.transaction ?? null);
     if (response.status === 402) {
+      // Paid once and refused: never paid again (spec section 2).
       const body = await response.clone().text().catch(() => undefined);
-      await finish(attempt, "failed", null);
       throw new PaymentFailed(402, receiptId, serverReason(response, body), response);
     }
-    const settle = settleHeader(response.headers);
-    if (settle?.success === true) await finish(attempt, "settled", settle.transaction);
-    else if (settle?.success === false || !response.ok) await finish(attempt, "failed", settle?.transaction ?? null);
-    // A 2xx without a settlement header stays `pending` and keeps counting toward limits.
     return response;
   };
 

@@ -483,11 +483,16 @@ const ask = (r, x402Version = 2) => {
 
 function selectionCases() {
   const payToPolicy = { ...basePolicy, payTo: [PAYTO_SOL] };
-  const c = (name, { policy = basePolicy, x402Version = 2, accepts, state = noState, approval = "absent" }, expected) => ({
+  const c = (
+    name,
+    { policy = basePolicy, x402Version = 2, origin = ORIGIN, signers, accepts, state = noState, approval = "absent" },
+    expected,
+  ) => ({
     name,
     policy,
     x402Version,
-    origin: ORIGIN,
+    origin,
+    ...(signers ? { signers } : {}),
     accepts,
     state,
     approval,
@@ -622,6 +627,55 @@ function selectionCases() {
       outcome: "pay",
       paid: paid(0, "ask"),
     }),
+    c("insecure origin: plain http to a non-loopback host refuses every entry", {
+      origin: "http://api.example.com",
+      accepts: [evm("10000"), sol("10000")],
+      approval: "approve",
+    }, {
+      entries: [e(0, "deny", "insecure-origin"), e(1, "deny", "insecure-origin")],
+      approvalRequest: null,
+      outcome: "deny",
+    }),
+    c("http://localhost is loopback, not an insecure origin", { origin: "http://localhost:4021", accepts: [evm("10000")] }, {
+      entries: [e(0, "allow", "within-policy")],
+      approvalRequest: null,
+      outcome: "pay",
+      paid: paid(0, "allow"),
+    }),
+    c("http://127.0.0.1 is loopback, not an insecure origin", { origin: "http://127.0.0.1:8080", accepts: [sol("10000")] }, {
+      entries: [e(0, "allow", "within-policy")],
+      approvalRequest: null,
+      outcome: "pay",
+      paid: paid(0, "allow"),
+    }),
+    c("allowHttp: true allows a plain http origin", {
+      policy: { ...basePolicy, allowHttp: true },
+      origin: "http://api.example.com",
+      accepts: [evm("10000")],
+    }, {
+      entries: [e(0, "allow", "within-policy")],
+      approvalRequest: null,
+      outcome: "pay",
+      paid: paid(0, "allow"),
+    }),
+    c("no signer for the chain: unsupported, the next entry is paid", {
+      signers: ["eip155"],
+      accepts: [sol("10000"), evm("10000")],
+    }, {
+      entries: [e(0, "deny", "unsupported"), e(1, "allow", "within-policy")],
+      approvalRequest: null,
+      outcome: "pay",
+      paid: paid(1, "allow"),
+    }),
+    c("unsupported is checked after the policy; an unpayable ask never reaches the callback", {
+      signers: ["eip155"],
+      accepts: [sol("300000"), sol("160000")],
+      approval: "approve",
+    }, {
+      entries: [e(0, "deny", "over-per-request"), e(1, "deny", "unsupported")],
+      approvalRequest: null,
+      outcome: "deny",
+    }),
   ];
 }
 
@@ -632,7 +686,9 @@ async function simulate(c) {
     const hit = c.state.spentToday.find(s => s.network === r.network && sameAddress(r.network, s.asset, r.asset));
     return { spentToday: hit ? hit.amount : "0", paymentsLastMinute: c.state.paymentsLastMinute };
   };
-  const selection = selectRequirement(policy, c.accepts, c.x402Version, { state });
+  const signers = c.signers ?? ["eip155", "solana"];
+  const unsupported = r => (signers.includes(r.network.split(":")[0]) ? undefined : "no signer for this chain");
+  const selection = selectRequirement(policy, c.accepts, c.x402Version, { state, origin: c.origin, unsupported });
   const out = {
     entries: selection.entries.map(x => ({ index: x.index, decision: x.decision, reason: x.reason })),
     approvalRequest: null,
@@ -654,9 +710,9 @@ async function selectionVectors() {
     version: 1,
     description: [
       "plug402 selection vectors: choosing among `accepts` (spec/README.md section 3.2). Hand-written in ts/scripts/gen-vectors.mjs and checked against the TypeScript implementation.",
-      "Each case: policy, x402Version, origin (scheme://host of the request), accepts (the server's list, unchanged), state { spentToday: [{ network, asset, amount }] (per CAIP-2 network and asset, assets compared as in payTo; a pair not listed has spent \"0\"), paymentsLastMinute }, approval (\"absent\": no callback, \"approve\": the callback returns true, \"reject\": it returns false).",
-      "expected: entries (every entry's index, decision and reason in server order, from the section 3.1 table), approvalRequest (the read-only data the callback receives: scheme, network as CAIP-2, asset, amount in atomic units, payTo, origin; null when the callback is not called), outcome (\"pay\" or \"deny\") and, for pay, paid { index, decision, approvedBy } where approvedBy is \"policy\" for allow and \"human\" for an approved ask.",
-      "On deny, the language's PaymentDenied error carries { index, reason } for every entry as listed (an unapproved ask keeps reason needs-approval) and nothing is signed.",
+      "Each case: policy, x402Version, origin (scheme://host[:port] of the request; step 0: an http origin whose host is not localhost, 127.0.0.1 or ::1 denies every entry with insecure-origin unless the policy sets allowHttp: true), signers (optional: the chain families the client has signers for, \"eip155\" and/or \"solana\"; absent means both; an entry the policy would allow or ask about on a family without a signer becomes deny / unsupported, step 1), accepts (the server's list, unchanged), state { spentToday: [{ network, asset, amount }] (per CAIP-2 network and asset, assets compared as in payTo; a pair not listed has spent \"0\"), paymentsLastMinute }, approval (\"absent\": no callback, \"approve\": the callback returns true, \"reject\": it returns false).",
+      "expected: entries (every entry's index, decision and reason in server order: the section 3.1 table, then the client check), approvalRequest (the read-only data the callback receives: scheme, network as CAIP-2, asset, amount in atomic units, payTo, origin; null when the callback is not called), outcome (\"pay\" or \"deny\") and, for pay, paid { index, decision, approvedBy } where approvedBy is \"policy\" for allow and \"human\" for an approved ask.",
+      "On deny, the language's PaymentDenied error carries { index, reason } for every entry as listed (an unapproved ask keeps reason needs-approval; an implementation may add a free-text detail to unsupported) and nothing is signed.",
     ].join(" "),
     cases,
   };

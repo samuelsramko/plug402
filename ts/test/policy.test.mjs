@@ -50,11 +50,17 @@ test("parsePolicy rejects documents that do not match the schema", () => {
     [{ ...POLICY, limits: [{ network: "*", asset: "*", maxPerRequest: "1", askAbove: "1.5" }] }, "$.limits[0].askAbove"],
     [{ ...POLICY, maxPaymentsPerMinute: 0 }, "$.maxPaymentsPerMinute"],
     [{ ...POLICY, maxPaymentsPerMinute: 1.5 }, "$.maxPaymentsPerMinute"],
+    [{ ...POLICY, allowHttp: "yes" }, "$.allowHttp"],
     [[], "$"],
   ];
   for (const [doc, path] of bad) {
     assert.throws(() => parsePolicy(doc), err => err instanceof PolicyError && err.path === path, JSON.stringify(doc));
   }
+});
+
+test("allowHttp is an optional boolean", () => {
+  assert.equal(parsePolicy({ ...POLICY, allowHttp: true }).allowHttp, true);
+  assert.equal(parsePolicy(POLICY).allowHttp, undefined);
 });
 
 test("every policy in the vectors is schema-valid", () => {

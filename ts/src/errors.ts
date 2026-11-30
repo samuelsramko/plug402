@@ -4,6 +4,8 @@ import type { Reason } from "./policy.js";
 export interface DeniedEntry {
   readonly index: number;
   readonly reason: Reason;
+  /** Free text for an `unsupported` entry (e.g. "no signer for solana"). */
+  readonly detail?: string;
 }
 
 /**
@@ -19,14 +21,19 @@ export class PaymentDenied extends Error {
   constructor(entries: readonly DeniedEntry[], approval?: "absent" | "rejected") {
     const summary = entries.length === 0 ? "no payment options" : entries.map(e => `#${e.index} ${e.reason}`).join(", ");
     super(`payment denied by spend policy: ${summary}${approval ? ` (approval ${approval})` : ""}`);
-    this.entries = Object.freeze(entries.map(e => Object.freeze({ index: e.index, reason: e.reason })));
+    this.entries = Object.freeze(
+      entries.map(e =>
+        Object.freeze(e.detail ? { index: e.index, reason: e.reason, detail: e.detail } : { index: e.index, reason: e.reason }),
+      ),
+    );
     if (approval) this.approval = approval;
   }
 }
 
 /**
  * The request was paid once and the server answered `402` again. The payment is
- * not retried (spec section 2); its receipt is marked `failed`.
+ * not retried (spec section 2); its receipt is marked `failed` (unless the
+ * server's settlement header says it settled or is still pending).
  */
 export class PaymentFailed extends Error {
   override readonly name = "PaymentFailed";

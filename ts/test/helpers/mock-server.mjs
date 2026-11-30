@@ -76,10 +76,12 @@ async function verifySvm(x402Version, requirement, payload) {
   const [payer, signature] = signers[0];
   const ok = await verifySignature(await getPublicKeyFromAddress(payer), signature, tx.messageBytes);
   assert.ok(ok, "payer signature verifies");
-  const transfer = message.instructions.find(ix => ix.data?.[0] === 12); // TransferChecked
-  assert.ok(transfer, "TransferChecked present");
-  const data = Buffer.from(transfer.data);
-  assert.equal(data.readBigUInt64LE(1), amount, "transfer amount");
+  // One TransferChecked per leg (payTo, then each split); together they pay `amount`.
+  const transfers = message.instructions.filter(ix => ix.data?.[0] === 12);
+  const splits = requirement.extra.splits ?? [];
+  assert.equal(transfers.length, 1 + splits.length, "one TransferChecked per payment leg");
+  const total = transfers.reduce((sum, ix) => sum + Buffer.from(ix.data).readBigUInt64LE(1), 0n);
+  assert.equal(total, amount, "transfer amounts add up to the amount");
   return payer;
 }
 
@@ -87,7 +89,7 @@ async function verifySvm(x402Version, requirement, payload) {
  * @param {object} options
  * @param {1|2} [options.x402Version]
  * @param {object[]} options.accepts
- * @param {"ok"|"again-402"|"settle-false"|"server-error"|"no-settle-header"|"network-error"} [options.mode]
+ * @param {"ok"|"again-402"|"settle-false"|"settlement-pending"|"server-error-settled"|"server-error"|"no-settle-header"|"network-error"} [options.mode]
  * @param {string} [options.transaction] settlement transaction id
  */
 export function createMockX402Server({ x402Version = 2, accepts, mode = "ok", transaction = "0xfeedbeef" }) {
@@ -104,9 +106,10 @@ export function createMockX402Server({ x402Version = 2, accepts, mode = "ok", tr
     return Response.json({ x402Version: 1, error, accepts }, { status: 402 });
   }
 
-  function settleHeaders(success, network, payer) {
-    const settle = { success, transaction: success ? transaction : "", network, payer };
-    if (!success) settle.errorReason = "insufficient_funds";
+  function settleHeaders(success, network, payer, errorReason = "insufficient_funds") {
+    const pending = errorReason === "settlement_pending";
+    const settle = { success, transaction: success || pending ? transaction : "", network, payer };
+    if (!success) settle.errorReason = errorReason;
     return { [x402Version === 2 ? "PAYMENT-RESPONSE" : "X-PAYMENT-RESPONSE"]: b64json(settle) };
   }
 
@@ -147,6 +150,10 @@ export function createMockX402Server({ x402Version = 2, accepts, mode = "ok", tr
         return paymentRequired("insufficient_funds");
       case "settle-false":
         return Response.json({ error: "settlement failed" }, { status: 200, headers: settleHeaders(false, network, payer) });
+      case "settlement-pending":
+        return Response.json({ data: "premium" }, { status: 200, headers: settleHeaders(false, network, payer, "settlement_pending") });
+      case "server-error-settled":
+        return new Response("boom", { status: 500, headers: settleHeaders(true, network, payer) });
       case "server-error":
         return new Response("boom", { status: 500 });
       case "no-settle-header":

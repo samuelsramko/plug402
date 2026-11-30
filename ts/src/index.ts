@@ -10,6 +10,7 @@ export {
   decideNormalized,
   findLimit,
   isAmount,
+  isInsecureOrigin,
   normalizeRequirement,
   parsePolicy,
   PolicyError,

@@ -21,6 +21,8 @@ export interface Policy {
   readonly payTo?: readonly string[] | null;
   readonly limits: readonly LimitRule[];
   readonly maxPaymentsPerMinute?: number;
+  /** Allow paying for non-loopback `http:` origins (spec section 3.2, step 0). Default false. */
+  readonly allowHttp?: boolean;
 }
 
 export type Decision = "allow" | "ask" | "deny";
@@ -29,6 +31,7 @@ export type Decision = "allow" | "ask" | "deny";
 export type PolicyReason =
   | "invalid-requirement"
   | "scheme-not-allowed"
+  | "unsupported"
   | "network-not-allowed"
   | "payto-not-allowed"
   | "no-limit"
@@ -39,11 +42,12 @@ export type PolicyReason =
   | "within-policy";
 
 /**
- * Reason codes a payment can be refused with. `unsupported` is not part of the
- * decision table: it marks an entry the policy would pay but this add-on cannot
- * (no signer for its network, or a transfer method outside v0.1).
+ * Reason codes a payment can be refused with: the decision table's, plus
+ * `insecure-origin` (spec section 3.2, step 0). `unsupported` comes from the
+ * table (step 1a) or from the client (section 3.2, step 1: no signer for the
+ * chain, or something this client does not implement).
  */
-export type Reason = PolicyReason | "unsupported";
+export type Reason = PolicyReason | "insecure-origin";
 
 /** Spend state for one requirement (spec section 3.3). */
 export interface PolicyState {
@@ -68,6 +72,9 @@ export interface NormalizedRequirement {
   readonly asset: string;
   readonly payTo: string;
   readonly amount: bigint;
+  readonly maxTimeoutSeconds: number;
+  /** `extra` when it is an object, else an empty object. */
+  readonly extra: Readonly<Record<string, unknown>>;
   readonly x402Version: number;
 }
 
@@ -135,7 +142,7 @@ function checkAmount(value: unknown, path: string): string {
 export function parsePolicy(input: unknown): Policy {
   const value = typeof input === "string" ? (JSON.parse(input) as unknown) : input;
   if (!isPlainObject(value)) throw new PolicyError("must be an object", "$");
-  checkKeys(value, ["version", "networks", "schemes", "payTo", "limits", "maxPaymentsPerMinute"], "$");
+  checkKeys(value, ["version", "networks", "schemes", "payTo", "limits", "maxPaymentsPerMinute", "allowHttp"], "$");
   if (value.version !== 1) throw new PolicyError("must be 1", "$.version");
   if (!("networks" in value)) throw new PolicyError("is required", "$.networks");
   if (!("limits" in value)) throw new PolicyError("is required", "$.limits");
@@ -148,6 +155,7 @@ export function parsePolicy(input: unknown): Policy {
     payTo?: readonly string[] | null;
     limits: readonly LimitRule[];
     maxPaymentsPerMinute?: number;
+    allowHttp?: boolean;
   } = { version: 1, networks: Object.freeze(networks), limits: [] };
 
   if (value.schemes !== undefined) {
@@ -188,6 +196,10 @@ export function parsePolicy(input: unknown): Policy {
     }
     policy.maxPaymentsPerMinute = n;
   }
+  if (value.allowHttp !== undefined) {
+    if (typeof value.allowHttp !== "boolean") throw new PolicyError("must be a boolean", "$.allowHttp");
+    policy.allowHttp = value.allowHttp;
+  }
   return Object.freeze(policy);
 }
 
@@ -221,6 +233,8 @@ export function normalizeRequirement(raw: unknown, x402Version: number): Normali
   const amount = x402Version === 1 ? raw.maxAmountRequired : raw.amount;
   if (!nonEmptyString(raw.scheme) || !nonEmptyString(raw.network) || !nonEmptyString(raw.asset)) return undefined;
   if (!nonEmptyString(raw.payTo) || !isAmount(amount)) return undefined;
+  const timeout = raw.maxTimeoutSeconds;
+  if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0) return undefined;
   return Object.freeze({
     scheme: raw.scheme,
     network: toCaip2(raw.network, x402Version),
@@ -228,8 +242,41 @@ export function normalizeRequirement(raw: unknown, x402Version: number): Normali
     asset: raw.asset,
     payTo: raw.payTo,
     amount: BigInt(amount),
+    maxTimeoutSeconds: timeout,
+    extra: isPlainObject(raw.extra) ? raw.extra : {},
     x402Version,
   });
+}
+
+/** Payment flows a client may build (official x402 v2 spec section 6.1). */
+const PAYMENT_FLOWS: readonly string[] = ["authorization", "upfront", "escrow"];
+
+/** Step 1a: a transfer method or payment flow outside v0.1. Absent (or null) means the default. */
+function unsupportedTerms(extra: Readonly<Record<string, unknown>>): boolean {
+  const method = extra.assetTransferMethod;
+  if (method !== undefined && method !== null && method !== "eip3009") return true;
+  const flow = extra.paymentFlow;
+  return flow !== undefined && flow !== null && !PAYMENT_FLOWS.includes(flow as string);
+}
+
+/** Every recipient of the payment: `payTo` and each `extra.splits[].payTo` (undefined when malformed). */
+function recipients(r: NormalizedRequirement): (string | undefined)[] {
+  const splits = r.extra.splits;
+  if (splits === undefined || splits === null) return [r.payTo];
+  if (!Array.isArray(splits)) return [r.payTo, undefined];
+  return [r.payTo, ...splits.map(s => (isPlainObject(s) && nonEmptyString(s.payTo) ? s.payTo : undefined))];
+}
+
+/** Spec section 3.2, step 0: `http:` to a host other than localhost, 127.0.0.1 or ::1. */
+export function isInsecureOrigin(origin: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return true;
+  }
+  if (url.protocol !== "http:") return false;
+  return !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 }
 
 function networkMatches(pattern: string, network: string): boolean {
@@ -259,11 +306,16 @@ export function decideNormalized(
   if (r === undefined) return { decision: "deny", reason: "invalid-requirement" };
   const schemes = policy.schemes ?? ["exact"];
   if (!schemes.includes(r.scheme)) return { decision: "deny", reason: "scheme-not-allowed" };
+  if (unsupportedTerms(r.extra)) return { decision: "deny", reason: "unsupported" };
   const network = r.network;
   if (network === undefined || !policy.networks.includes(network)) {
     return { decision: "deny", reason: "network-not-allowed" };
   }
-  if (Array.isArray(policy.payTo) && !policy.payTo.some(p => sameAddress(network, p, r.payTo))) {
+  const allowlist = policy.payTo;
+  if (
+    Array.isArray(allowlist) &&
+    !recipients(r).every(to => to !== undefined && allowlist.some(p => sameAddress(network, p, to)))
+  ) {
     return { decision: "deny", reason: "payto-not-allowed" };
   }
   const rule = findLimit(policy, network, r.asset);
@@ -295,6 +347,8 @@ export interface EntryResult {
   readonly index: number;
   readonly decision: Decision;
   readonly reason: Reason;
+  /** Free text for `unsupported` from the client check (e.g. "no signer for solana"). */
+  readonly detail?: string;
 }
 
 export interface Selection {
@@ -307,17 +361,21 @@ export interface Selection {
 export interface SelectOptions {
   /** State for a requirement; called only when a step needs it. */
   readonly state: StateSource;
+  /** Origin of the request (scheme://host[:port]) for the `insecure-origin` check (step 0). */
+  readonly origin?: string;
   /**
-   * Whether this add-on can pay an entry the policy allows or asks about.
-   * Entries that fail it are denied with `unsupported`.
+   * The client's own check (spec section 3.2, step 1), run after the policy on
+   * entries it would allow or ask about: return a detail string when this
+   * client cannot pay the entry (it becomes `deny` / `unsupported`), or undefined.
    */
-  readonly payable?: (raw: unknown, normalized: NormalizedRequirement) => boolean;
+  readonly unsupported?: (requirement: NormalizedRequirement & { network: string }) => string | undefined;
 }
 
 /**
- * Decides every entry of `accepts` in the server's order and picks the first
- * `allow`, else the first `ask` (spec section 3.2, steps 1 to 3). Calling the
- * approval callback is up to the caller.
+ * Spec section 3.2, steps 0 to 2: the origin check, then every entry of
+ * `accepts` in the server's order (the decision table, then the client check
+ * on `allow` and `ask`), and the pick: the first `allow`, else the first `ask`.
+ * Calling the approval callback is up to the caller.
  */
 export function selectRequirement(
   policy: Policy,
@@ -325,11 +383,17 @@ export function selectRequirement(
   x402Version: number,
   options: SelectOptions,
 ): Selection {
+  if (options.origin !== undefined && isInsecureOrigin(options.origin) && policy.allowHttp !== true) {
+    const denied = accepts.map((_, index) => Object.freeze({ index, decision: "deny" as const, reason: "insecure-origin" as const }));
+    return Object.freeze({ entries: Object.freeze(denied) });
+  }
   const entries: EntryResult[] = accepts.map((raw, index) => {
     const normalized = normalizeRequirement(raw, x402Version);
     const result = decideNormalized(policy, normalized, options.state);
-    if (result.decision !== "deny" && normalized && options.payable && !options.payable(raw, normalized)) {
-      return Object.freeze({ index, decision: "deny" as const, reason: "unsupported" as const });
+    // A non-deny result implies step 0 passed and the network is a known CAIP-2 id.
+    if (result.decision !== "deny" && normalized?.network !== undefined && options.unsupported) {
+      const detail = options.unsupported({ ...normalized, network: normalized.network });
+      if (detail !== undefined) return Object.freeze({ index, decision: "deny" as const, reason: "unsupported" as const, detail });
     }
     return Object.freeze({ index, ...result });
   });
