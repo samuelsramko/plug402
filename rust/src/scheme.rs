@@ -18,6 +18,16 @@ pub fn payment_flow_recognized(r: &PaymentRequirements) -> bool {
     }
 }
 
+/// Whether `extra.assetTransferMethod` is absent or `eip3009`, the only transfer
+/// method in plug402 v0.1 (Permit2 and ERC-7710 are not).
+pub fn transfer_method_supported(r: &PaymentRequirements) -> bool {
+    match r.extra.get("assetTransferMethod") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(method)) => method == "eip3009",
+        Some(_) => false,
+    }
+}
+
 /// Builds the scheme-specific `payload` of a payment.
 ///
 /// Implemented by [`ExactEvm`](crate::evm::ExactEvm) (feature `alloy`) and

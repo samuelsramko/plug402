@@ -240,8 +240,8 @@ pub struct PaymentRequirements {
     pub asset: String,
     /// Recipient.
     pub pay_to: String,
-    /// Maximum time allowed for payment completion.
-    pub max_timeout_seconds: Option<u64>,
+    /// Maximum time allowed for payment completion (a positive integer).
+    pub max_timeout_seconds: u64,
     /// Scheme-specific data (empty when absent).
     pub extra: Map<String, Value>,
 }
@@ -250,8 +250,8 @@ impl PaymentRequirements {
     /// Reads one raw `accepts` entry of a challenge with protocol version `x402_version`.
     ///
     /// Fails (spec §3.1 step 0) when `scheme`, `network`, `asset` or `payTo` is
-    /// missing or not a non-empty string, or the amount is not a canonical amount
-    /// string.
+    /// missing or not a non-empty string, `maxTimeoutSeconds` is not a positive
+    /// integer, or the amount is not a canonical amount string.
     pub fn from_entry(entry: &Value, x402_version: u32) -> Result<Self, InvalidRequirement> {
         let obj = entry
             .as_object()
@@ -282,13 +282,11 @@ impl PaymentRequirements {
         } else {
             wire_network.clone()
         };
-        let max_timeout_seconds = obj.get("maxTimeoutSeconds").and_then(|v| {
-            v.as_u64().or_else(|| {
-                v.as_f64()
-                    .filter(|f| f.fract() == 0.0 && *f >= 0.0)
-                    .map(|f| f as u64)
-            })
-        });
+        let max_timeout_seconds = obj
+            .get("maxTimeoutSeconds")
+            .and_then(Value::as_u64)
+            .filter(|t| *t > 0)
+            .ok_or(InvalidRequirement("maxTimeoutSeconds"))?;
         let extra = match obj.get("extra") {
             Some(Value::Object(m)) => m.clone(),
             _ => Map::new(),
@@ -335,7 +333,7 @@ mod tests {
         );
         let req = PaymentRequirements::from_entry(&pr.accepts[0], 2).unwrap();
         assert_eq!(req.amount.as_str(), "10000");
-        assert_eq!(req.max_timeout_seconds, Some(60));
+        assert_eq!(req.max_timeout_seconds, 60);
         assert_eq!(req.extra_str("name"), Some("USDC"));
         let again: PaymentRequired = decode_header(&encode_header(&pr).unwrap()).unwrap();
         assert_eq!(again, pr);
@@ -360,12 +358,12 @@ mod tests {
 
     #[test]
     fn v1_entry_maps_names() {
-        let e = json!({"scheme":"exact","network":"base-sepolia","maxAmountRequired":"5","asset":"0xA","payTo":"0xB"});
+        let e = json!({"scheme":"exact","network":"base-sepolia","maxAmountRequired":"5","asset":"0xA","payTo":"0xB","maxTimeoutSeconds":60});
         let r = PaymentRequirements::from_entry(&e, 1).unwrap();
         assert_eq!(r.network, "eip155:84532");
         assert_eq!(r.wire_network, "base-sepolia");
         assert!(r.network_known());
-        let e = json!({"scheme":"exact","network":"polygon-amoy","maxAmountRequired":"5","asset":"0xA","payTo":"0xB"});
+        let e = json!({"scheme":"exact","network":"polygon-amoy","maxAmountRequired":"5","asset":"0xA","payTo":"0xB","maxTimeoutSeconds":60});
         assert!(!PaymentRequirements::from_entry(&e, 1)
             .unwrap()
             .network_known());
@@ -373,18 +371,42 @@ mod tests {
 
     #[test]
     fn step_zero() {
-        let base =
-            json!({"scheme":"exact","network":"eip155:1","amount":"5","asset":"0xA","payTo":"0xB"});
+        let base = json!({"scheme":"exact","network":"eip155:1","amount":"5","asset":"0xA","payTo":"0xB","maxTimeoutSeconds":60});
         assert!(PaymentRequirements::from_entry(&base, 2).is_ok());
-        for key in ["scheme", "network", "asset", "payTo", "amount"] {
+        for key in [
+            "scheme",
+            "network",
+            "asset",
+            "payTo",
+            "amount",
+            "maxTimeoutSeconds",
+        ] {
             let mut e = base.clone();
             e.as_object_mut().unwrap().remove(key);
             assert!(PaymentRequirements::from_entry(&e, 2).is_err(), "{key}");
+            // Empty or wrongly typed counts as missing.
+            e[key] = json!("");
+            assert!(
+                PaymentRequirements::from_entry(&e, 2).is_err(),
+                "{key} empty"
+            );
         }
-        let mut e = base.clone();
-        e["amount"] = json!(5);
-        assert!(PaymentRequirements::from_entry(&e, 2).is_err());
-        e["amount"] = json!("05");
-        assert!(PaymentRequirements::from_entry(&e, 2).is_err());
+        let invalid = [
+            ("amount", json!(5)),
+            ("amount", json!("05")),
+            ("maxTimeoutSeconds", json!(0)),
+            ("maxTimeoutSeconds", json!(-1)),
+            ("maxTimeoutSeconds", json!(1.5)),
+            ("maxTimeoutSeconds", json!("60")),
+            ("payTo", json!(7)),
+        ];
+        for (key, value) in invalid {
+            let mut e = base.clone();
+            e[key] = value.clone();
+            assert!(
+                PaymentRequirements::from_entry(&e, 2).is_err(),
+                "{key}={value}"
+            );
+        }
     }
 }

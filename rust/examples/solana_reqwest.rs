@@ -1,7 +1,7 @@
 //! Pay an x402 resource on Solana devnet with a Solana signer, through reqwest.
 //!
 //! ```sh
-//! export PLUG402_SOLANA_SECRET_KEY=...   # base58 64-byte keypair, devnet only; never commit it
+//! export PLUG402_E2E_SOLANA_SECRET_KEY=...   # base58 64-byte keypair, devnet only; never commit it
 //! cargo run --example solana_reqwest --features solana-rpc,reqwest,rustls -- https://example.com/paid
 //! ```
 //!
@@ -32,7 +32,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::args()
         .nth(1)
         .ok_or("usage: solana_reqwest <url>")?;
-    let keypair = Keypair::try_from_base58_string(&std::env::var("PLUG402_SOLANA_SECRET_KEY")?)?;
+    let keypair =
+        Keypair::try_from_base58_string(&std::env::var("PLUG402_E2E_SOLANA_SECRET_KEY")?)?;
 
     let rpc = HttpSvmRpc::new(); // public devnet endpoint; `.endpoint(network, url)` for your own
     let x402 = X402Client::builder(Policy::from_json(POLICY)?)

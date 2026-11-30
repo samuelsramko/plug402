@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::approval::BoxFuture;
 use crate::network;
-use crate::scheme::{payment_flow_recognized, SchemeClient};
+use crate::scheme::{payment_flow_recognized, transfer_method_supported, SchemeClient};
 use crate::types::PaymentRequirements;
 
 #[allow(missing_docs)]
@@ -84,16 +84,6 @@ impl<S> ExactEvm<S> {
     }
 }
 
-/// Whether `extra.assetTransferMethod` is absent or `eip3009`, the only EVM
-/// transfer method in plug402 v0.1.
-fn eip3009(r: &PaymentRequirements) -> bool {
-    match r.extra.get("assetTransferMethod") {
-        None | Some(Value::Null) => true,
-        Some(Value::String(m)) => m == "eip3009",
-        Some(_) => false,
-    }
-}
-
 impl<S> SchemeClient for ExactEvm<S>
 where
     S: Signer + Send + Sync + 'static,
@@ -101,7 +91,7 @@ where
     fn supports(&self, r: &PaymentRequirements) -> bool {
         r.scheme == "exact"
             && network::evm_chain_id(&r.network).is_some()
-            && eip3009(r)
+            && transfer_method_supported(r)
             && payment_flow_recognized(r)
     }
 
@@ -166,9 +156,7 @@ where
     let to = parse_address("payTo", &r.pay_to)?;
     let value = U256::from_str_radix(r.amount.as_str(), 10)
         .map_err(|_| format!("amount {} does not fit in uint256", r.amount))?;
-    let timeout = r
-        .max_timeout_seconds
-        .ok_or("maxTimeoutSeconds is required for an EVM payment")?;
+    let timeout = r.max_timeout_seconds;
     let valid_after = if r.x402_version == 1 {
         now.saturating_sub(600)
     } else {

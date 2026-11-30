@@ -69,9 +69,9 @@ async fn refusals() {
         .await
         .unwrap_err();
     assert!(err.contains("EIP-712 domain parameters"), "{err}");
-    let mut no_timeout = requirement(2, json!({"name": "USDC", "version": "2"}));
-    no_timeout.max_timeout_seconds = None;
-    assert!(sign_authorization(&signer, &no_timeout, 0, B256::ZERO)
+    let mut overflow = requirement(2, json!({"name": "USDC", "version": "2"}));
+    overflow.max_timeout_seconds = u64::MAX;
+    assert!(sign_authorization(&signer, &overflow, 1, B256::ZERO)
         .await
         .is_err());
     let mut bad_to = requirement(2, json!({"name": "USDC", "version": "2"}));

@@ -15,12 +15,15 @@ pub struct PaymentDenied {
 }
 
 /// Why one `accepts` entry was not paid.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeniedEntry {
     /// Index in the server's `accepts` array.
     pub index: usize,
     /// The reason code (`no-limit`, `over-daily`, `needs-approval`, ...).
     pub reason: Reason,
+    /// Free-text detail, for `invalid-requirement`, `unsupported` and
+    /// `insecure-origin` (which field, what is missing).
+    pub detail: Option<String>,
 }
 
 impl fmt::Display for PaymentDenied {
@@ -32,6 +35,9 @@ impl fmt::Display for PaymentDenied {
         for (i, e) in self.entries.iter().enumerate() {
             let sep = if i == 0 { ": " } else { ", " };
             write!(f, "{sep}[{}] {}", e.index, e.reason)?;
+            if let Some(detail) = &e.detail {
+                write!(f, " ({detail})")?;
+            }
         }
         Ok(())
     }

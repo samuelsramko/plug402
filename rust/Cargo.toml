@@ -2,6 +2,9 @@
 name = "plug402"
 version = "0.1.0"
 edition = "2021"
+# The highest rust-version among the dependencies with every feature on
+# (alloy-signer 2.2+ needs 1.94.1; the Solana crates alone need 1.89).
+rust-version = "1.94.1"
 license = "Apache-2.0"
 description = "x402 payments for the Rust SDKs you already use: alloy and Solana signers, a reqwest middleware, a spend policy and receipts."
 repository = "https://github.com/samuelsramko/plug402"

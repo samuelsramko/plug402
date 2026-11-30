@@ -1,6 +1,9 @@
 //! spec/vectors/evm-exact.json: EIP-3009 signing vectors generated from the
 //! official TypeScript SDK (`@x402/evm`). The interoperability check for our
 //! hand-written EVM implementation.
+//!
+//! Compared by content (spec §5): EVM addresses case-insensitively, the EIP-712
+//! digest and the signature exactly, the payment payload structurally.
 #![cfg(feature = "alloy")]
 
 mod common;
@@ -14,6 +17,28 @@ use plug402::evm::{sign_authorization, token_domain, TransferWithAuthorization};
 use plug402::types::decode_header;
 use plug402::{encode_payment, Challenge, PaymentRequirements};
 use serde_json::Value;
+
+fn is_evm_address(s: &str) -> bool {
+    s.len() == 42 && s.starts_with("0x") && s[2..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Lowercases every EVM address in a JSON value, so checksum casing does not count.
+fn fold_addresses(v: &Value) -> Value {
+    match v {
+        Value::String(s) if is_evm_address(s) => Value::String(s.to_ascii_lowercase()),
+        Value::Array(items) => Value::Array(items.iter().map(fold_addresses).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(k, v)| (k.clone(), fold_addresses(v)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn same_address(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
+}
 
 #[tokio::test]
 async fn evm_exact_vectors() {
@@ -39,35 +64,51 @@ async fn evm_exact_vectors() {
         let r = PaymentRequirements::from_entry(&challenge.accepts()[0], challenge.x402_version())
             .unwrap();
 
-        // EIP-712 domain and digest.
+        // EIP-712 domain.
         let domain = token_domain(&r).unwrap();
+        let wd = &want["domain"];
         assert_eq!(
             domain.name.as_deref(),
-            want["domain"]["name"].as_str(),
+            wd["name"].as_str(),
             "{name}: domain.name"
         );
         assert_eq!(
             domain.version.as_deref(),
-            want["domain"]["version"].as_str(),
+            wd["version"].as_str(),
             "{name}: domain.version"
         );
         assert_eq!(
             domain.chain_id.map(|c| c.to::<u64>()),
-            want["domain"]["chainId"].as_u64(),
+            wd["chainId"].as_u64(),
             "{name}: domain.chainId"
         );
-        assert_eq!(
-            domain
-                .verifying_contract
-                .map(|a| a.to_checksum(None))
-                .as_deref(),
-            want["domain"]["verifyingContract"].as_str(),
+        let contract = domain.verifying_contract.unwrap().to_string();
+        assert!(
+            same_address(&contract, wd["verifyingContract"].as_str().unwrap()),
             "{name}: domain.verifyingContract"
         );
 
+        // The signed message.
         let payload = sign_authorization(&signer, &r, now, nonce).await.unwrap();
         let a = &payload.authorization;
-        assert_eq!(a.from, want["payer"].as_str().unwrap(), "{name}: payer");
+        let m = &want["message"];
+        assert!(
+            same_address(&a.from, want["payer"].as_str().unwrap()),
+            "{name}: payer"
+        );
+        assert!(
+            same_address(&a.from, m["from"].as_str().unwrap()),
+            "{name}: message.from"
+        );
+        assert!(
+            same_address(&a.to, m["to"].as_str().unwrap()),
+            "{name}: message.to"
+        );
+        assert_eq!(
+            a.value,
+            m["value"].as_str().unwrap(),
+            "{name}: message.value"
+        );
         assert_eq!(
             a.valid_after,
             want["validAfter"].as_str().unwrap(),
@@ -78,20 +119,13 @@ async fn evm_exact_vectors() {
             want["validBefore"].as_str().unwrap(),
             "{name}: validBefore"
         );
-        let m = &want["message"];
-        assert_eq!(a.from, m["from"].as_str().unwrap(), "{name}: message.from");
-        assert_eq!(a.to, m["to"].as_str().unwrap(), "{name}: message.to");
-        assert_eq!(
-            a.value,
-            m["value"].as_str().unwrap(),
-            "{name}: message.value"
-        );
         assert_eq!(
             a.nonce,
             m["nonce"].as_str().unwrap(),
             "{name}: message.nonce"
         );
 
+        // Digest and signature, exactly.
         let message = TransferWithAuthorization {
             from: a.from.parse().unwrap(),
             to: a.to.parse().unwrap(),
@@ -112,7 +146,7 @@ async fn evm_exact_vectors() {
             "{name}: signature"
         );
 
-        // The whole payment payload and header, compared structurally.
+        // The payment payload and header, structurally.
         let payload_json = serde_json::to_value(&payload).unwrap();
         let (header_name, header) = encode_payment(&challenge, 0, payload_json).unwrap();
         assert_eq!(
@@ -121,9 +155,20 @@ async fn evm_exact_vectors() {
             "{name}: headerName"
         );
         let ours: Value = decode_header(&header).unwrap();
-        assert_eq!(ours, want["paymentPayload"], "{name}: paymentPayload");
         let theirs: Value = decode_header(want["header"].as_str().unwrap()).unwrap();
-        assert_eq!(ours, theirs, "{name}: header");
-        eprintln!("evm-exact.json: {name}: ok");
+        assert_eq!(
+            fold_addresses(&ours),
+            fold_addresses(&want["paymentPayload"]),
+            "{name}: paymentPayload"
+        );
+        assert_eq!(
+            fold_addresses(&ours),
+            fold_addresses(&theirs),
+            "{name}: header"
+        );
+        let exact = ours == theirs;
+        eprintln!(
+            "evm-exact.json: {name}: ok (payload identical including address casing: {exact})"
+        );
     }
 }

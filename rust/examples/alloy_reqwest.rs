@@ -1,7 +1,7 @@
 //! Pay an x402 resource on Base Sepolia with an alloy signer, through reqwest.
 //!
 //! ```sh
-//! export PLUG402_EVM_PRIVATE_KEY=0x...   # a testnet key; never commit it
+//! export PLUG402_E2E_EVM_PRIVATE_KEY=0x...   # a testnet key; never commit it
 //! cargo run --example alloy_reqwest --features alloy,reqwest,rustls -- https://example.com/paid
 //! ```
 //!
@@ -34,7 +34,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let url = std::env::args()
         .nth(1)
         .ok_or("usage: alloy_reqwest <url>")?;
-    let signer = PrivateKeySigner::from_str(&std::env::var("PLUG402_EVM_PRIVATE_KEY")?)?;
+    let signer = PrivateKeySigner::from_str(&std::env::var("PLUG402_E2E_EVM_PRIVATE_KEY")?)?;
 
     let x402 = X402Client::builder(Policy::from_json(POLICY)?)
         // Receipts survive restarts, so the daily budget does too.

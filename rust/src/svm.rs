@@ -42,7 +42,7 @@ use solana_transaction::versioned::VersionedTransaction;
 
 use crate::approval::BoxFuture;
 use crate::network;
-use crate::scheme::{payment_flow_recognized, SchemeClient};
+use crate::scheme::{payment_flow_recognized, transfer_method_supported, SchemeClient};
 use crate::types::PaymentRequirements;
 
 /// A boxed error from an [`SvmRpc`] implementation.
@@ -219,7 +219,11 @@ where
     R: SvmRpc + 'static,
 {
     fn supports(&self, r: &PaymentRequirements) -> bool {
-        r.scheme == "exact" && network::is_solana(&r.network) && payment_flow_recognized(r)
+        r.scheme == "exact"
+            && network::is_solana(&r.network)
+            && payment_flow_recognized(r)
+            && transfer_method_supported(r)
+            && transaction_version(r, &self.versions).is_ok()
     }
 
     fn create_payload<'a>(
@@ -967,7 +971,7 @@ mod tests {
     #[test]
     fn versions() {
         let mut r = PaymentRequirements::from_entry(
-            &serde_json::json!({"scheme":"exact","network":"solana:x","amount":"1","asset":"a","payTo":"b"}),
+            &serde_json::json!({"scheme":"exact","network":"solana:x","amount":"1","asset":"a","payTo":"b","maxTimeoutSeconds":60}),
             2,
         )
         .unwrap();

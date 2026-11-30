@@ -137,14 +137,14 @@ async fn selection_vectors() {
         };
 
         // Every entry's decision and reason, in server order.
-        let verdicts = client.evaluate(&challenge).unwrap();
+        let resource_url = format!("{}/data?secret=1", case["origin"].as_str().unwrap());
+        let verdicts = client.evaluate(&resource_url, &challenge).unwrap();
         let got: Vec<Value> = verdicts
             .iter()
             .map(|v| json!({"index": v.index, "decision": v.verdict.decision.as_str(), "reason": v.verdict.reason.as_str()}))
             .collect();
         assert_eq!(Value::Array(got), want["entries"], "{name}: entries");
 
-        let resource_url = format!("{}/data?secret=1", case["origin"].as_str().unwrap());
         let result = client.prepare(&resource_url, &challenge).await;
 
         // The approval callback saw exactly the read-only data expected, or was not called.

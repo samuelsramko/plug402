@@ -76,3 +76,35 @@ jobs:
             echo "unexpected files in the crate package"
             exit 1
           fi
+
+  msrv:
+    name: test (MSRV)
+    runs-on: ubuntu-latest
+    env:
+      # Lints differ between toolchains; the stable job enforces them.
+      RUSTFLAGS: ""
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (the rust-version in Cargo.toml)
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)
+          test -n "$msrv"
+          rustup toolchain install "$msrv" --profile minimal
+          rustup default "$msrv"
+          rustc --version
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/target
+          key: rust-msrv-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-msrv-${{ runner.os }}-
+      - name: Tests with the locked dependencies
+        run: cargo test --locked --all-features

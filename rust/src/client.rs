@@ -251,45 +251,75 @@ impl X402Client {
         self.schemes.iter().find(|s| s.supports(r))
     }
 
+    /// Spec §3.2 steps 0 and 1 around the §3.1 policy decision.
+    ///
+    /// The capability check runs after the policy, only on entries it would allow
+    /// or ask about: those no configured signer can pay become `unsupported`; an
+    /// entry the policy denies keeps the policy's reason.
     fn verdicts(
         &self,
+        origin: &str,
         parsed: &[Result<PaymentRequirements, InvalidRequirement>],
         receipts: &[Receipt],
         now_ms: i64,
     ) -> Vec<EntryVerdict> {
+        let deny = |reason| Verdict {
+            decision: Decision::Deny,
+            reason,
+        };
+        if !self.policy.origin_allowed(origin) {
+            let detail =
+                format!("{origin} is plain http and not loopback; set allowHttp to pay it");
+            return (0..parsed.len())
+                .map(|index| EntryVerdict {
+                    index,
+                    verdict: deny(Reason::InsecureOrigin),
+                    detail: Some(detail.clone()),
+                })
+                .collect();
+        }
         parsed
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let verdict = match entry {
-                    Err(_) => Verdict {
-                        decision: Decision::Deny,
-                        reason: Reason::InvalidRequirement,
-                    },
+                let (verdict, detail) = match entry {
+                    Err(e) => (deny(Reason::InvalidRequirement), Some(e.to_string())),
                     Ok(r) => {
                         let state = state_for(receipts, &r.network, &r.asset, now_ms);
                         let v = self.policy.decide(r, &state);
-                        if v.decision != Decision::Deny && self.scheme_for(r).is_none() {
-                            Verdict {
-                                decision: Decision::Deny,
-                                reason: Reason::Unsupported,
-                            }
+                        if v.reason == Reason::Unsupported {
+                            (v, crate::policy::unsupported_feature(r))
+                        } else if v.decision != Decision::Deny && self.scheme_for(r).is_none() {
+                            let detail = format!(
+                                "no configured signer pays scheme {} on {}",
+                                r.scheme, r.network
+                            );
+                            (deny(Reason::Unsupported), Some(detail))
                         } else {
-                            v
+                            (v, None)
                         }
                     }
                 };
-                EntryVerdict { index, verdict }
+                EntryVerdict {
+                    index,
+                    verdict,
+                    detail,
+                }
             })
             .collect()
     }
 
-    /// Decides every entry of `challenge` against the policy and the current
-    /// ledger, without signing or recording anything (a dry run of spec §3.2).
-    pub fn evaluate(&self, challenge: &Challenge) -> Result<Vec<EntryVerdict>, Error> {
+    /// Decides every entry of `challenge` for a resource at `resource_url` against
+    /// the policy and the current ledger, without signing or recording anything (a
+    /// dry run of spec §3.2).
+    pub fn evaluate(
+        &self,
+        resource_url: &str,
+        challenge: &Challenge,
+    ) -> Result<Vec<EntryVerdict>, Error> {
         let parsed = parse_all(challenge);
         let receipts = self.ledger.receipts()?;
-        Ok(self.verdicts(&parsed, &receipts, now_millis()))
+        Ok(self.verdicts(&origin_of(resource_url), &parsed, &receipts, now_millis()))
     }
 
     /// Handles a challenge: decides every entry, asks for approval when needed,
@@ -309,17 +339,17 @@ impl X402Client {
             let _guard = self.decide_lock.lock().unwrap_or_else(|e| e.into_inner());
             let receipts = self.ledger.receipts()?;
             let now = now_millis();
-            let verdicts = self.verdicts(&parsed, &receipts, now);
-            match choose(&verdicts) {
+            let verdicts = self.verdicts(&origin, &parsed, &receipts, now);
+            match choose(&verdicts).map(|pick| (pick.index, pick.verdict.decision)) {
                 None => return Err(denied(&verdicts)),
-                Some(pick) if pick.verdict.decision == Decision::Allow => {
-                    let r = parsed[pick.index].as_ref().expect("allowed entries parsed");
+                Some((index, Decision::Allow)) => {
+                    let r = parsed[index].as_ref().expect("allowed entries parsed");
                     let receipt =
                         new_receipt(&origin, r, now, ReceiptDecision::Allow, ApprovedBy::Policy);
                     self.ledger.record(&receipt)?;
-                    Chosen::Reserved(pick.index, Box::new(receipt))
+                    Chosen::Reserved(index, Box::new(receipt))
                 }
-                Some(pick) => Chosen::NeedsApproval(pick.index, verdicts),
+                Some((index, _)) => Chosen::NeedsApproval(index, verdicts),
             }
         };
 
@@ -346,7 +376,7 @@ impl X402Client {
                 let _guard = self.decide_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let receipts = self.ledger.receipts()?;
                 let now = now_millis();
-                let verdicts = self.verdicts(&parsed, &receipts, now);
+                let verdicts = self.verdicts(&origin, &parsed, &receipts, now);
                 if verdicts[i].verdict.decision == Decision::Deny {
                     return Err(denied(&verdicts));
                 }
@@ -485,6 +515,7 @@ fn denied(verdicts: &[EntryVerdict]) -> Error {
             .map(|v| DeniedEntry {
                 index: v.index,
                 reason: v.verdict.reason,
+                detail: v.detail.clone(),
             })
             .collect(),
     })

@@ -37,7 +37,7 @@ use alloy_signer_local::PrivateKeySigner;
 use plug402::{JsonlLedger, Policy, Receipt, X402Client, X402Middleware};
 use reqwest_middleware::ClientBuilder;
 
-let signer = PrivateKeySigner::from_str(&std::env::var("PLUG402_EVM_PRIVATE_KEY")?)?;
+let signer = PrivateKeySigner::from_str(&std::env::var("PLUG402_E2E_EVM_PRIVATE_KEY")?)?;
 let x402 = X402Client::builder(Policy::from_file("policy.json")?)
     .ledger(JsonlLedger::open("plug402.receipts.jsonl")?) // default: in memory
     .evm(signer)                                          // any alloy Signer
@@ -63,7 +63,7 @@ use plug402::{Policy, X402Client, X402Middleware};
 use reqwest_middleware::ClientBuilder;
 use solana_keypair::Keypair;
 
-let keypair = Keypair::try_from_base58_string(&std::env::var("PLUG402_SOLANA_SECRET_KEY")?)?;
+let keypair = Keypair::try_from_base58_string(&std::env::var("PLUG402_E2E_SOLANA_SECRET_KEY")?)?;
 let x402 = X402Client::builder(Policy::from_file("policy.json")?)
     .solana(keypair, HttpSvmRpc::new()) // any solana_signer::Signer
     .build();
@@ -124,13 +124,33 @@ The policy is the contract's JSON document ([`spec/policy.schema.json`](../spec/
     { "network": "solana:*", "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
       "maxPerRequest": "200000" }
   ],
-  "maxPaymentsPerMinute": 30
+  "maxPaymentsPerMinute": 30,
+  "allowHttp": false
 }
 ```
 
-Amounts are atomic units as decimal strings (USDC has 6 decimals: `"100000"` is 0.10 USDC), compared as arbitrary-precision integers. For each `accepts` entry the policy answers, in this order: `invalid-requirement`, `scheme-not-allowed`, `network-not-allowed`, `payto-not-allowed`, `no-limit`, `over-per-request`, `over-daily`, `rate-limited`, `needs-approval` (ask), `within-policy` (allow). The client pays the first entry the policy allows, in the server's order; if none is allowed but one needs approval, it asks your callback about the first such entry. Otherwise it returns `PaymentDenied` with every entry's index and reason, and signs nothing. `X402Client::evaluate` runs the same decisions without paying.
+Amounts are atomic units as decimal strings (USDC has 6 decimals: `"100000"` is 0.10 USDC), compared as arbitrary-precision integers. For each `accepts` entry the policy answers, in this order (spec §3.1):
 
-One reason is Rust-specific: an entry the policy would pay but no configured signer can (another chain family, scheme, EVM transfer method or payment flow) is reported as `unsupported`.
+| Reason | When |
+|---|---|
+| `invalid-requirement` | `scheme`, `network`, `asset` or `payTo` missing, empty or not a string; `maxTimeoutSeconds` not a positive integer; the amount not a canonical amount string |
+| `scheme-not-allowed` | the scheme is not in `schemes` (default `["exact"]`) |
+| `unsupported` | `extra.assetTransferMethod` is not `eip3009` (no Permit2 or ERC-7710 in v0.1), or `extra.paymentFlow` is not `authorization`, `upfront` or `escrow` (`null` counts as absent) |
+| `network-not-allowed` | the network is not in `networks`, or an unknown v1 name |
+| `payto-not-allowed` | `payTo` is an allowlist and `payTo`, or any `extra.splits[].payTo`, is not in it |
+| `no-limit` | no limit rule matches the network and asset |
+| `over-per-request`, `over-daily`, `rate-limited` | over `maxPerRequest`, `maxPerDay` or `maxPaymentsPerMinute` |
+| `needs-approval` (ask) | above `askAbove` |
+| `within-policy` (allow) | otherwise |
+
+Around the policy, the client (spec §3.2):
+
+- refuses every entry with `insecure-origin` when the resource is plain `http:` and not loopback (`localhost`, `127.0.0.1`, `::1`), unless the policy sets `allowHttp: true`;
+- turns an entry the policy would allow or ask about into `unsupported` when no configured signer can pay it (no signer for its chain family, or a Solana transaction version it cannot build). An entry the policy denies keeps the policy's reason;
+- pays the first allowed entry in the server's order; if none is allowed but one needs approval, asks your callback about the first such entry;
+- otherwise returns `PaymentDenied` with every entry's index, reason and, for `invalid-requirement`, `unsupported` and `insecure-origin`, a free-text `detail`. Nothing is signed.
+
+`X402Client::evaluate(url, &challenge)` runs the same decisions without paying.
 
 ### Human approval
 
@@ -169,7 +189,10 @@ Every payment gets a receipt (spec §4): `v`, `id`, `ts` (UTC), `origin` (scheme
 
 - `pending` is written **before** the paid request is sent, under a lock, so concurrent requests cannot spend the same budget twice.
 - `settled` when the settlement response (`PAYMENT-RESPONSE`, `X-PAYMENT-RESPONSE` in v1) says `success: true`, with its transaction.
+- `settled` also when that response comes with a non-2xx status: the funds moved.
 - `failed` on `success: false`, a non-2xx response without settlement, a transport error, or a second `402`. Failed receipts do not count toward limits.
+- It stays `pending`, and keeps counting, on `errorReason: "settlement_pending"` (x402 treats it as non-terminal; the transaction is recorded) and on a 2xx without a settlement response.
+- `ts` is when the payment was decided and does not change; `paymentsLastMinute` counts receipts with `now - ts < 60 s`.
 
 Ledgers: `MemoryLedger` (default) and `JsonlLedger` (one JSON object per line, appended; a status change appends the updated receipt, the last line for an `id` wins; created with mode `0600`). Implement `plug402::Ledger` for anything else. The receipt of a paid request is also in the response: `response.extensions().get::<plug402::Receipt>()`.
 
@@ -183,9 +206,8 @@ The engine is transport-agnostic. With any HTTP client: on a `402`, build a `Cha
 - v1 networks: `base`, `base-sepolia`, `solana`, `solana-devnet`; any other v1 name is denied with `network-not-allowed`.
 - A request whose body is a stream cannot be sent twice, so it cannot be paid (`Error::RequestNotCloneable`).
 - `JsonlLedger` reads its file once and then appends: one writing process per file.
-- Settlement edge cases, pending a spec decision: a `success: true` settlement response settles the receipt even on a non-2xx status (the funds moved); `errorReason: "settlement_pending"` keeps it `pending`; a 2xx without a settlement response leaves it `pending`.
 - Solana: no address lookup tables; the facilitator must supply `extra.feePayer`; the payer cannot be the fee payer.
-- Payment flows `authorization`, `upfront` and `escrow` are recognised; entries with any other `extra.paymentFlow` are not paid.
+- Minimum Rust: 1.94.1 (`rust-version`), set by `alloy-signer` 2.2+; the Solana crates alone need 1.89.
 
 ## Tests
 
@@ -196,10 +218,11 @@ PLUG402_E2E=1 cargo test --all-features --test e2e -- --nocapture   # testnets, 
 ```
 
 - `spec/vectors/policy.json` (every decision case) and `selection.json` (choosing among `accepts`, run through the real client with a seeded ledger);
-- `spec/vectors/evm-exact.json` and `svm-exact.json`: signing vectors from the official TypeScript SDK; the EIP-712 digest and signature, and the Solana transaction, must match **byte for byte**;
-- an in-process mock x402 server (wiremock) for v2 and v1, EVM and Solana: the EVM signature must recover to the payer, the Solana payer signature must verify with the fee payer's slot empty; second `402`, denial (the signer is never called), approval, daily and per-minute limits, concurrency, JSONL ledger, and that receipts never contain the URL path or query.
+- `spec/vectors/evm-exact.json` and `svm-exact.json`: signing vectors from the official TypeScript SDK, compared by content as spec §5 asks (EVM addresses case-insensitively, the EIP-712 digest and signature exactly; for Solana the header counts, the account set and its flags, every instruction, the blockhash, the empty fee-payer slot, and the payer signature verified). The tests also report byte identity: plug402 orders accounts like `@solana/kit`, so the Solana transactions are byte-identical to the TypeScript ones;
+- an in-process mock x402 server (wiremock) for v2 and v1, EVM and Solana: the EVM signature must recover to the payer, the Solana payer signature must verify with the fee payer's slot empty; second `402`, denial (the signer is never called), approval, daily and per-minute limits, concurrency, JSONL ledger, and that receipts never contain the URL path or query;
+- the client rules around the policy: `insecure-origin`, `allowHttp`, `unsupported` with its detail.
 
-The e2e test reads `PLUG402_E2E_URL`, `PLUG402_EVM_PRIVATE_KEY` and/or `PLUG402_SOLANA_SECRET_KEY` from a git-ignored `.env`; its policy allows Base Sepolia and Solana devnet only.
+The e2e tests use the variables shared by every language (spec §5), from the environment or a git-ignored `.env`: `PLUG402_E2E_EVM_PRIVATE_KEY` with `PLUG402_E2E_EVM_URL`, and `PLUG402_E2E_SOLANA_SECRET_KEY` (base58 or a JSON byte array) with `PLUG402_E2E_SVM_URL` and optionally `PLUG402_E2E_SOLANA_RPC_URL`. Each chain is skipped when its variables are missing; the policy allows Base Sepolia and Solana devnet only.
 
 ## License
 

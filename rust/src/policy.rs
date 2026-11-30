@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::amount::Amount;
 use crate::network;
+use crate::scheme;
 use crate::types::PaymentRequirements;
 
 /// A spend policy document (`spec/policy.schema.json`).
@@ -30,6 +31,9 @@ pub struct Policy {
     /// Maximum payments in any 60 seconds, across all networks and assets.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_payments_per_minute: Option<u64>,
+    /// Allow paying for non-loopback `http:` origins (default `false`, spec §3.2 step 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_http: Option<bool>,
 }
 
 /// One limit rule.
@@ -88,6 +92,10 @@ pub enum Reason {
     InvalidRequirement,
     /// Step 1: scheme not allowed.
     SchemeNotAllowed,
+    /// Step 1a, and §3.2 step 1: the entry asks for something this client does not
+    /// implement (a transfer method other than `eip3009`, an unknown payment flow,
+    /// no signer for its chain family, an unsupported Solana transaction version).
+    Unsupported,
     /// Step 2: network not allowed (or an unknown v1 name).
     NetworkNotAllowed,
     /// Step 3: recipient not in the allowlist.
@@ -105,10 +113,8 @@ pub enum Reason {
     NeedsApproval,
     /// Step 9: allowed.
     WithinPolicy,
-    /// Not a policy step: the policy would allow or ask, but no configured signer
-    /// can pay this entry (wrong chain family, scheme, transfer method or payment
-    /// flow). plug402-rust specific; see the README.
-    Unsupported,
+    /// §3.2 step 0: a non-loopback `http:` origin without `allowHttp: true`.
+    InsecureOrigin,
 }
 
 impl Reason {
@@ -126,6 +132,7 @@ impl Reason {
             Reason::NeedsApproval => "needs-approval",
             Reason::WithinPolicy => "within-policy",
             Reason::Unsupported => "unsupported",
+            Reason::InsecureOrigin => "insecure-origin",
         }
     }
 }
@@ -265,22 +272,54 @@ impl Policy {
         })
     }
 
+    /// Whether a payment for a resource at `origin` may be made at all (spec §3.2
+    /// step 0): an `http:` origin must be loopback (`localhost`, `127.0.0.1`,
+    /// `::1`) unless `allowHttp` is `true`.
+    pub fn origin_allowed(&self, origin: &str) -> bool {
+        let Some(host_port) = origin.strip_prefix("http://") else {
+            return true;
+        };
+        if self.allow_http == Some(true) {
+            return true;
+        }
+        let host = if let Some(v6) = host_port.strip_prefix('[') {
+            v6.split(']').next().unwrap_or("")
+        } else {
+            host_port.split(':').next().unwrap_or("")
+        };
+        matches!(host, "localhost" | "127.0.0.1" | "::1")
+    }
+
     /// Decides one requirement (spec §3.1, steps 1 to 9).
     pub fn decide(&self, r: &PaymentRequirements, state: &State) -> Verdict {
         // 1. scheme
         if !self.allowed_schemes().contains(&r.scheme.as_str()) {
             return Verdict::deny(Reason::SchemeNotAllowed);
         }
+        // 1a. transfer method and payment flow this client implements
+        if unsupported_feature(r).is_some() {
+            return Verdict::deny(Reason::Unsupported);
+        }
         // 2. network (an unknown v1 name is never allowed)
         if !r.network_known() || !self.networks.iter().any(|n| n == &r.network) {
             return Verdict::deny(Reason::NetworkNotAllowed);
         }
-        // 3. recipient allowlist
+        // 3. recipient allowlist, split recipients included
         if let Some(allow) = &self.pay_to {
-            if !allow
-                .iter()
-                .any(|p| network::same_address(&r.network, p, &r.pay_to))
-            {
+            let allowed = |pay_to: &str| {
+                allow
+                    .iter()
+                    .any(|p| network::same_address(&r.network, p, pay_to))
+            };
+            let splits_allowed = match r.extra.get("splits") {
+                None | Some(Value::Null) => true,
+                Some(Value::Array(splits)) => splits
+                    .iter()
+                    .all(|s| s.get("payTo").and_then(Value::as_str).is_some_and(allowed)),
+                // Recipients that cannot be read cannot be shown to be allowed.
+                Some(_) => false,
+            };
+            if !allowed(&r.pay_to) || !splits_allowed {
                 return Verdict::deny(Reason::PayToNotAllowed);
             }
         }
@@ -329,6 +368,25 @@ impl Policy {
     }
 }
 
+/// Why plug402 v0.1 cannot pay `r` whatever the signer (spec §3.1 step 1a): a
+/// transfer method other than `eip3009`, or a payment flow other than
+/// `authorization`, `upfront` or `escrow`. `None` when neither applies.
+pub fn unsupported_feature(r: &PaymentRequirements) -> Option<String> {
+    if !scheme::transfer_method_supported(r) {
+        return Some(format!(
+            "assetTransferMethod {} is not supported in v0.1",
+            r.extra["assetTransferMethod"]
+        ));
+    }
+    if !scheme::payment_flow_recognized(r) {
+        return Some(format!(
+            "paymentFlow {} is not recognized",
+            r.extra["paymentFlow"]
+        ));
+    }
+    None
+}
+
 fn valid_rule_network(s: &str) -> bool {
     // ^(\*|[-a-z0-9]{3,8}:(\*|[-_a-zA-Z0-9]{1,32}))$
     if s == "*" {
@@ -364,17 +422,19 @@ fn rule_asset_matches(rule: &str, network: &str, asset: &str) -> bool {
 }
 
 /// One entry's verdict, by its index in `accepts`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryVerdict {
     /// Index in the server's `accepts` array.
     pub index: usize,
     /// Its decision and reason.
     pub verdict: Verdict,
+    /// Free-text detail for `unsupported` and `insecure-origin`.
+    pub detail: Option<String>,
 }
 
 /// Chooses among decided entries (spec §3.2): the first `allow`, otherwise the
 /// first `ask`. `None` when nothing can be paid.
-pub fn choose(verdicts: &[EntryVerdict]) -> Option<EntryVerdict> {
+pub fn choose(verdicts: &[EntryVerdict]) -> Option<&EntryVerdict> {
     verdicts
         .iter()
         .find(|v| v.verdict.decision == Decision::Allow)
@@ -383,7 +443,6 @@ pub fn choose(verdicts: &[EntryVerdict]) -> Option<EntryVerdict> {
                 .iter()
                 .find(|v| v.verdict.decision == Decision::Ask)
         })
-        .copied()
 }
 
 #[cfg(test)]
@@ -448,20 +507,48 @@ mod tests {
         let v = |index, decision, reason| EntryVerdict {
             index,
             verdict: Verdict { decision, reason },
+            detail: None,
         };
-        let picked = choose(&[
+        let entries = [
             v(0, Decision::Deny, Reason::NoLimit),
             v(1, Decision::Ask, Reason::NeedsApproval),
             v(2, Decision::Allow, Reason::WithinPolicy),
-        ])
-        .unwrap();
-        assert_eq!(picked.index, 2);
-        let picked = choose(&[
+        ];
+        assert_eq!(choose(&entries).unwrap().index, 2);
+        let entries = [
             v(0, Decision::Ask, Reason::NeedsApproval),
             v(1, Decision::Ask, Reason::NeedsApproval),
-        ])
-        .unwrap();
-        assert_eq!(picked.index, 0);
+        ];
+        assert_eq!(choose(&entries).unwrap().index, 0);
         assert!(choose(&[v(0, Decision::Deny, Reason::NoLimit)]).is_none());
+    }
+
+    #[test]
+    fn insecure_origins() {
+        let strict = Policy::from_value(json!({"version":1,"networks":[],"limits":[]})).unwrap();
+        for ok in [
+            "https://api.example.com",
+            "http://localhost:3000",
+            "http://127.0.0.1",
+            "http://[::1]:8080",
+        ] {
+            assert!(strict.origin_allowed(ok), "{ok}");
+        }
+        for bad in [
+            "http://api.example.com",
+            "http://127.0.0.2",
+            "http://localhost.example.com",
+            "http://10.0.0.1:80",
+        ] {
+            assert!(!strict.origin_allowed(bad), "{bad}");
+        }
+        let lax =
+            Policy::from_value(json!({"version":1,"networks":[],"limits":[],"allowHttp":true}))
+                .unwrap();
+        assert!(lax.origin_allowed("http://api.example.com"));
+        assert!(Policy::from_value(
+            json!({"version":1,"networks":[],"limits":[],"allowHttp":"yes"})
+        )
+        .is_err());
     }
 }

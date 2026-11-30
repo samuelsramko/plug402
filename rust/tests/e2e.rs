@@ -1,14 +1,18 @@
-//! Optional end-to-end payment against a real x402 resource on a **testnet**.
+//! Optional end-to-end payments against real x402 resources on **testnets**.
 //!
-//! Runs only with `PLUG402_E2E=1`. Reads a git-ignored `.env` (in `rust/` or the
-//! repository root) with:
+//! Runs only with `PLUG402_E2E=1`. Variables (spec §5, the same in every
+//! language) come from the environment or a git-ignored `.env` in `rust/` or the
+//! repository root:
 //!
-//! * `PLUG402_E2E_URL`: an x402-protected URL that accepts Base Sepolia or Solana devnet;
-//! * `PLUG402_EVM_PRIVATE_KEY` (0x-hex) and/or `PLUG402_SOLANA_SECRET_KEY` (base58,
-//!   64-byte keypair): testnet keys only.
+//! * `PLUG402_E2E_EVM_PRIVATE_KEY` (0x-hex) and `PLUG402_E2E_EVM_URL`: a resource
+//!   that accepts Base Sepolia;
+//! * `PLUG402_E2E_SOLANA_SECRET_KEY` (64-byte keypair, base58 or a JSON byte array)
+//!   and `PLUG402_E2E_SVM_URL`: a resource that accepts Solana devnet;
+//!   `PLUG402_E2E_SOLANA_RPC_URL` optionally replaces the public devnet RPC.
 //!
-//! The policy allows Base Sepolia and Solana devnet only, so a mainnet challenge
-//! is denied before anything is signed. Secrets are never printed.
+//! Each chain is skipped when its variables are missing. The policy allows Base
+//! Sepolia and Solana devnet only, so a mainnet challenge is denied before
+//! anything is signed. Secrets are never printed.
 //!
 //! `PLUG402_E2E=1 cargo test --all-features --test e2e -- --nocapture`
 
@@ -16,13 +20,19 @@ use std::collections::HashMap;
 use std::str::FromStr;
 
 use alloy_signer_local::PrivateKeySigner;
+use plug402::network::SOLANA_DEVNET;
 use plug402::svm::HttpSvmRpc;
-use plug402::{Policy, Receipt, X402Client, X402Middleware};
+use plug402::{Policy, Receipt, X402Client, X402ClientBuilder, X402Middleware};
 use reqwest_middleware::ClientBuilder;
 use serde_json::json;
 use solana_keypair::Keypair;
 
-fn dotenv() -> HashMap<String, String> {
+/// The `PLUG402_E2E_*` variables, or `None` when the e2e tests are off.
+fn e2e_env() -> Option<HashMap<String, String>> {
+    if std::env::var("PLUG402_E2E").as_deref() != Ok("1") {
+        eprintln!("SKIPPED: set PLUG402_E2E=1 (and testnet keys in a .env) to run");
+        return None;
+    }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut vars = HashMap::new();
     for path in [root.join("..").join(".env"), root.join(".env")] {
@@ -35,51 +45,42 @@ fn dotenv() -> HashMap<String, String> {
                 continue;
             }
             if let Some((k, v)) = line.split_once('=') {
-                vars.insert(k.trim().to_owned(), v.trim().trim_matches('"').to_owned());
+                let k = k.trim().trim_start_matches("export ").trim();
+                vars.insert(k.to_owned(), v.trim().trim_matches(['"', '\'']).to_owned());
             }
         }
     }
-    for (k, v) in std::env::vars() {
-        if k.starts_with("PLUG402_") {
-            vars.insert(k, v);
-        }
-    }
-    vars
+    vars.extend(std::env::vars().filter(|(k, _)| k.starts_with("PLUG402_E2E_")));
+    Some(vars)
 }
 
-#[tokio::test]
-async fn pays_a_testnet_resource() {
-    if std::env::var("PLUG402_E2E").as_deref() != Ok("1") {
-        eprintln!("SKIPPED: set PLUG402_E2E=1 (and a .env with testnet keys) to run");
-        return;
-    }
-    let env = dotenv();
-    let url = env.get("PLUG402_E2E_URL").expect("PLUG402_E2E_URL in .env");
-    let policy = Policy::from_value(json!({
+fn testnet_policy() -> Policy {
+    Policy::from_value(json!({
         "version": 1,
-        "networks": ["eip155:84532", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],
+        "networks": ["eip155:84532", SOLANA_DEVNET],
         "limits": [
             {"network": "eip155:84532", "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e", "maxPerRequest": "100000", "maxPerDay": "1000000"},
-            {"network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "maxPerRequest": "100000", "maxPerDay": "1000000"}
+            {"network": SOLANA_DEVNET, "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", "maxPerRequest": "100000", "maxPerDay": "1000000"}
         ],
         "maxPaymentsPerMinute": 5
     }))
-    .unwrap();
-    let mut builder = X402Client::builder(policy);
-    if let Some(key) = env.get("PLUG402_EVM_PRIVATE_KEY") {
-        builder = builder.evm(
-            PrivateKeySigner::from_str(key).expect("PLUG402_EVM_PRIVATE_KEY is not a private key"),
-        );
+    .unwrap()
+}
+
+fn solana_keypair(secret: &str) -> Keypair {
+    let secret = secret.trim();
+    if secret.starts_with('[') {
+        let bytes: Vec<u8> = serde_json::from_str(secret)
+            .expect("PLUG402_E2E_SOLANA_SECRET_KEY is not a JSON byte array");
+        Keypair::try_from(bytes.as_slice())
+            .expect("PLUG402_E2E_SOLANA_SECRET_KEY is not a 64-byte keypair")
+    } else {
+        Keypair::try_from_base58_string(secret)
+            .expect("PLUG402_E2E_SOLANA_SECRET_KEY is not a base58 keypair")
     }
-    if let Some(key) = env.get("PLUG402_SOLANA_SECRET_KEY") {
-        let keypair = Keypair::try_from_base58_string(key)
-            .expect("PLUG402_SOLANA_SECRET_KEY is not a base58 keypair");
-        let mut rpc = HttpSvmRpc::new();
-        if let Some(rpc_url) = env.get("PLUG402_SOLANA_DEVNET_RPC") {
-            rpc = rpc.endpoint("solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1", rpc_url);
-        }
-        builder = builder.solana(keypair, rpc);
-    }
+}
+
+async fn pay(builder: X402ClientBuilder, url: &str) {
     let http = ClientBuilder::new(reqwest::Client::new())
         .with(X402Middleware::new(builder.build()))
         .build();
@@ -95,4 +96,41 @@ async fn pays_a_testnet_resource() {
     }
     assert!(status.is_success(), "status {status}");
     assert!(receipt.is_some(), "the resource did not ask for payment");
+}
+
+#[tokio::test]
+async fn pays_on_base_sepolia() {
+    let Some(env) = e2e_env() else {
+        return;
+    };
+    let (Some(key), Some(url)) = (
+        env.get("PLUG402_E2E_EVM_PRIVATE_KEY"),
+        env.get("PLUG402_E2E_EVM_URL"),
+    ) else {
+        eprintln!("SKIPPED: PLUG402_E2E_EVM_PRIVATE_KEY / PLUG402_E2E_EVM_URL not set");
+        return;
+    };
+    let signer =
+        PrivateKeySigner::from_str(key).expect("PLUG402_E2E_EVM_PRIVATE_KEY is not a private key");
+    pay(X402Client::builder(testnet_policy()).evm(signer), url).await;
+}
+
+#[tokio::test]
+async fn pays_on_solana_devnet() {
+    let Some(env) = e2e_env() else {
+        return;
+    };
+    let (Some(secret), Some(url)) = (
+        env.get("PLUG402_E2E_SOLANA_SECRET_KEY"),
+        env.get("PLUG402_E2E_SVM_URL"),
+    ) else {
+        eprintln!("SKIPPED: PLUG402_E2E_SOLANA_SECRET_KEY / PLUG402_E2E_SVM_URL not set");
+        return;
+    };
+    let mut rpc = HttpSvmRpc::new();
+    if let Some(rpc_url) = env.get("PLUG402_E2E_SOLANA_RPC_URL") {
+        rpc = rpc.endpoint(SOLANA_DEVNET, rpc_url);
+    }
+    let builder = X402Client::builder(testnet_policy()).solana(solana_keypair(secret), rpc);
+    pay(builder, url).await;
 }

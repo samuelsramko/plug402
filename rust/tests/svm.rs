@@ -393,4 +393,22 @@ async fn scheme_client_supports_and_randomizes_the_memo() {
     assert!(ExactSvm::new(key(1), rpc(TOKEN_PROGRAM))
         .with_transaction_versions(&[2])
         .is_err());
+
+    // A transaction version the client cannot build makes the entry unsupported
+    // (spec §3.2 step 1), as do a transfer method or an invalid version list.
+    let only_v1 = requirement("1000", json!({ "transactionVersions": [1] }));
+    assert!(svm.supports(&only_v1));
+    let v0_only = ExactSvm::new(key(1), rpc(TOKEN_PROGRAM))
+        .with_transaction_versions(&[0])
+        .unwrap();
+    assert!(!v0_only.supports(&only_v1));
+    assert!(!svm.supports(&requirement(
+        "1000",
+        json!({ "transactionVersions": ["1"] })
+    )));
+    assert!(!svm.supports(&requirement(
+        "1000",
+        json!({ "assetTransferMethod": "permit2" })
+    )));
+    assert!(svm.supports(&requirement("1000", json!({ "paymentFlow": null }))));
 }
