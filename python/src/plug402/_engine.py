@@ -350,6 +350,13 @@ class Engine:
         elif family == "solana":
             if "svm" not in self._signers:
                 return "no Solana signer configured"
+            # The official Python client (x402 2.29) builds one TransferChecked of the full
+            # amount to payTo's existing token account: it ignores splits and ATA creation, so
+            # such a payment would not be the one the server asked for (spec 3.2, step 1).
+            if extra.get("splits") not in (None, []):
+                return "extra.splits is not implemented by the official x402 Python client"
+            if extra.get("ataCreationRequired") is True:
+                return "extra.ataCreationRequired is not implemented by the official x402 Python client"
             from x402.mechanisms.svm.utils import resolve_transaction_version
 
             try:  # the official client builds versions 0 and 1; refuse what it cannot build

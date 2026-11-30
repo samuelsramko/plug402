@@ -226,6 +226,7 @@ def test_step1a_comes_after_scheme_and_before_network() -> None:
         ([{"amount": "1"}], "payto-not-allowed"),  # unreadable recipient is never allowlisted
         ("0xb", "payto-not-allowed"),
         ([], "within-policy"),
+        (None, "within-policy"),  # JSON null counts as absent
     ],
 )
 def test_step3_split_recipients(splits: object, reason: str) -> None:

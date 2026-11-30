@@ -26,7 +26,17 @@ import pytest
 
 from conftest import VECTORS_DIR, httpx_transport
 from mockx402 import MockX402Server, SpyEvmSigner, SpySvmSigner, b64json
-from plug402 import ApprovalRequest, MemoryLedger, PaymentDenied, Policy, Receipt, State, choose, evaluate
+from plug402 import (
+    ApprovalRequest,
+    Decision,
+    MemoryLedger,
+    PaymentDenied,
+    Policy,
+    Receipt,
+    State,
+    choose,
+    evaluate,
+)
 from plug402.ledger import format_ts, new_receipt_id
 from plug402.policy import V1_NETWORKS, same_address
 
@@ -104,7 +114,19 @@ def _approval_dict(req: ApprovalRequest) -> dict[str, str]:
 @pytest.mark.parametrize("case", SELECTION, ids=_ids(SELECTION))
 def test_selection_core(case: dict[str, Any]) -> None:
     policy = Policy.from_dict(case["policy"])
-    decisions = evaluate(policy, case["accepts"], case["x402Version"], _state_for(case))
+    decisions = evaluate(
+        policy, case["accepts"], case["x402Version"], _state_for(case), origin=case["origin"]
+    )
+    # the client check (spec 3.2 step 1): an allow/ask entry on a family without a signer
+    families = set(case.get("signers", ["eip155", "solana"]))
+    decisions = [
+        Decision("deny", "unsupported", d.requirement, d.rule)
+        if d.decision != "deny"
+        and d.requirement is not None
+        and (d.requirement.network or "").split(":", 1)[0] not in families
+        else d
+        for d in decisions
+    ]
     exp = case["expected"]
     got = [{"index": i, "decision": d.decision, "reason": d.reason} for i, d in enumerate(decisions)]
     assert got == exp["entries"]
@@ -172,7 +194,9 @@ def test_selection_end_to_end(case: dict[str, Any]) -> None:
         return case["approval"] == "approve"
 
     evm, svm = SpyEvmSigner(), SpySvmSigner()
-    auth = X402Auth([evm, svm], case["policy"], ledger, None if case["approval"] == "absent" else approve)
+    families = case.get("signers", ["eip155", "solana"])  # absent means both
+    signers = [s for family, s in (("eip155", evm), ("solana", svm)) if family in families]
+    auth = X402Auth(signers, case["policy"], ledger, None if case["approval"] == "absent" else approve)
     auth.engine._clock = NOON.timestamp  # the ledger state above is relative to NOON
     server = MockX402Server(copy.deepcopy(case["accepts"]), version=version)
     with httpx.Client(auth=auth, transport=httpx_transport(server)) as client:

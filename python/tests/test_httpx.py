@@ -13,7 +13,9 @@ from conftest import httpx_transport
 from mockx402 import (
     EVM_ACCOUNT,
     EVM_PAYER,
+    FEE_PAYER,
     PAID_URL,
+    PAY_TO_SVM,
     POLICY,
     SVM_KEYPAIR,
     MockX402Server,
@@ -218,6 +220,53 @@ def test_split_recipient_outside_the_allowlist_is_not_paid() -> None:
     with pytest.raises(PaymentDenied) as exc:
         get(X402Auth(spy, policy), MockX402Server([req]))
     assert exc.value.reasons == ["payto-not-allowed"] and spy.calls == 0
+
+
+def _svm_extra(**more: object) -> dict:
+    return {"feePayer": svm_req()["extra"]["feePayer"], **more}
+
+
+@pytest.mark.parametrize(
+    "extra,detail",
+    [
+        (_svm_extra(splits=[{"payTo": PAY_TO_SVM, "amount": "100"}]), "extra.splits"),
+        (_svm_extra(ataCreationRequired=True), "extra.ataCreationRequired"),
+    ],
+    ids=["splits", "ata-creation"],
+)
+def test_solana_payments_the_official_client_cannot_build_are_unsupported(extra: dict, detail: str) -> None:
+    # official x402 2.29 (Python) builds one transfer of the full amount to payTo's existing
+    # token account; it ignores splits and ATA creation, so plug402 refuses these entries
+    spy = SpySvmSigner()
+    policy = {**POLICY, "payTo": [PAY_TO_SVM]}  # recipients allowlisted: this is the client check
+    with pytest.raises(PaymentDenied) as exc:
+        get(X402Auth(spy, policy), MockX402Server([svm_req(extra=extra)]))
+    (entry,) = exc.value.entries
+    assert entry.reason == "unsupported" and detail in (entry.detail or "")
+    assert spy.calls == 0
+
+
+def test_solana_split_payto_check_comes_before_the_client_check() -> None:
+    extra = _svm_extra(splits=[{"payTo": FEE_PAYER, "amount": "100"}])
+    with pytest.raises(PaymentDenied) as exc:
+        get(
+            X402Auth(SpySvmSigner(), {**POLICY, "payTo": [PAY_TO_SVM]}),
+            MockX402Server([svm_req(extra=extra)]),
+        )
+    assert exc.value.reasons == ["payto-not-allowed"]
+
+
+@pytest.mark.parametrize(
+    "more",
+    [{"splits": []}, {"splits": None}, {"ataCreationRequired": False}, {"ataCreationRequired": None}],
+    ids=["empty-splits", "null-splits", "ata-false", "ata-null"],
+)
+def test_solana_without_splits_or_ata_creation_is_paid(more: dict) -> None:
+    server = MockX402Server(
+        [svm_req(extra=_svm_extra(recentBlockhash=svm_req()["extra"]["recentBlockhash"], **more))]
+    )
+    auth = X402Auth(SVM_KEYPAIR, POLICY)
+    assert get(auth, server).status_code == 200 and server.errors == []
 
 
 # --- plain http: (spec 3.2, step 0) ---------------------------------------------------------

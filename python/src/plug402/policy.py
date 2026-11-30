@@ -360,10 +360,13 @@ def _unsupported_extra(extra: Mapping[str, Any]) -> str | None:
 
 
 def _split_recipients(extra: Mapping[str, Any]) -> list[object]:
-    """``extra.splits[].payTo``; an unreadable split yields ``None`` (never allowlisted)."""
-    if "splits" not in extra:
+    """``extra.splits[].payTo``; an unreadable split yields ``None`` (never allowlisted).
+
+    Absent or JSON ``null`` splits mean no extra recipients.
+    """
+    splits = extra.get("splits")
+    if splits is None:
         return []
-    splits = extra["splits"]
     if not isinstance(splits, list):
         return [None]
     return [s.get("payTo") if isinstance(s, Mapping) else None for s in splits]

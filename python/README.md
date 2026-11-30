@@ -51,7 +51,7 @@ A few rules beyond the limits:
 
 - **HTTPS only by default.** A request to a non-loopback `http:` origin is never paid unless the policy sets `"allowHttp": true` (`http://localhost`, `127.0.0.1` and `::1` are fine).
 - **Recipients.** With a `payTo` allowlist, the main recipient and every `extra.splits[].payTo` must be on it.
-- **What v0.1 pays.** Scheme `exact`, EIP-3009 on EVM (Permit2 and other transfer methods are refused), the x402 payment flows `authorization`, `upfront` and `escrow`, and Solana transaction versions 0 and 1.
+- **What v0.1 pays.** Scheme `exact`, EIP-3009 on EVM (Permit2 and other transfer methods are refused), the x402 payment flows `authorization`, `upfront` and `escrow`, and Solana transaction versions 0 and 1. Solana payments with `extra.splits` or `ataCreationRequired: true` are refused as `unsupported`: the official `x402` Python client (2.29) builds a single transfer to an existing token account and cannot build them.
 
 ## httpx
 
