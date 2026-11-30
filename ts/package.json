@@ -1,0 +1,103 @@
+{
+  "name": "plug402",
+  "version": "0.1.0",
+  "description": "x402 payments for the signer you already use (viem, ethers, Solana Kit, web3.js), with a spend policy and receipts. Thin layers on the official @x402 SDK.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/samuelsramko/plug402.git",
+    "directory": "ts"
+  },
+  "homepage": "https://github.com/samuelsramko/plug402/tree/main/ts#readme",
+  "bugs": "https://github.com/samuelsramko/plug402/issues",
+  "keywords": [
+    "x402",
+    "payments",
+    "http-402",
+    "viem",
+    "ethers",
+    "solana",
+    "solana-kit",
+    "usdc",
+    "spend-policy"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20.18.0"
+  },
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./viem": {
+      "types": "./dist/viem.d.ts",
+      "default": "./dist/viem.js"
+    },
+    "./ethers": {
+      "types": "./dist/ethers.d.ts",
+      "default": "./dist/ethers.js"
+    },
+    "./kit": {
+      "types": "./dist/kit.d.ts",
+      "default": "./dist/kit.js"
+    },
+    "./web3js": {
+      "types": "./dist/web3js.d.ts",
+      "default": "./dist/web3js.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:e2e": "npm run build && PLUG402_E2E=1 node --test test/e2e.test.mjs",
+    "vectors": "npm run build && node scripts/gen-vectors.mjs",
+    "vectors:check": "npm run build && node scripts/gen-vectors.mjs --check",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@x402/core": "~2.32.0",
+    "@x402/evm": "~2.32.0",
+    "@x402/fetch": "~2.32.0",
+    "@x402/svm": "~2.32.0"
+  },
+  "peerDependencies": {
+    "@solana/kit": ">=8.0.0",
+    "@solana/web3.js": "^1.95.0",
+    "ethers": "^5.7.0 || ^6.0.0",
+    "viem": "^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@solana/kit": {
+      "optional": true
+    },
+    "@solana/web3.js": {
+      "optional": true
+    },
+    "ethers": {
+      "optional": true
+    },
+    "viem": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@solana/kit": "^8.6.0",
+    "@solana/web3.js": "^1.98.4",
+    "@types/node": "^22.20.7",
+    "ethers": "^6.17.0",
+    "ethers5": "npm:ethers@^5.8.0",
+    "typescript": "~5.9.3",
+    "viem": "^2.58.8"
+  }
+}
