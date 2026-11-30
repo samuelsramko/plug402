@@ -1641,6 +1641,314 @@
         "decision": "deny",
         "reason": "scheme-not-allowed"
       }
+    },
+    {
+      "name": "missing maxTimeoutSeconds",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "amount": "10000",
+        "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "payTo": "0x1111111111111111111111111111111111111111",
+        "extra": {
+          "name": "USDC",
+          "version": "2"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "deny",
+        "reason": "invalid-requirement"
+      }
+    },
+    {
+      "name": "maxTimeoutSeconds must be a positive integer",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "amount": "10000",
+        "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "payTo": "0x1111111111111111111111111111111111111111",
+        "maxTimeoutSeconds": 0,
+        "extra": {
+          "name": "USDC",
+          "version": "2"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "deny",
+        "reason": "invalid-requirement"
+      }
+    },
+    {
+      "name": "empty payTo counts as missing",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "amount": "10000",
+        "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "payTo": "",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USDC",
+          "version": "2"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "deny",
+        "reason": "invalid-requirement"
+      }
+    },
+    {
+      "name": "unknown payment flow is not paid",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "amount": "10000",
+        "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "payTo": "0x1111111111111111111111111111111111111111",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USDC",
+          "version": "2",
+          "paymentFlow": "layaway"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "deny",
+        "reason": "unsupported"
+      }
+    },
+    {
+      "name": "known payment flow is fine",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "amount": "10000",
+        "asset": "0x036cbd53842c5426634e7929541ec2318f3dcf7e",
+        "payTo": "0x1111111111111111111111111111111111111111",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USDC",
+          "version": "2",
+          "paymentFlow": "authorization"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "allow",
+        "reason": "within-policy"
+      }
+    },
+    {
+      "name": "split recipient outside the payTo allowlist",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": [
+          "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        ],
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+        "amount": "150000",
+        "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+        "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4",
+          "splits": [
+            {
+              "payTo": "BPFLoaderUpgradeab1e11111111111111111111111",
+              "amount": "1000"
+            }
+          ]
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "deny",
+        "reason": "payto-not-allowed"
+      }
     }
   ]
 }
