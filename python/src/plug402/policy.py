@@ -346,11 +346,16 @@ def _extra_of(raw: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _unsupported_extra(extra: Mapping[str, Any]) -> str | None:
-    """Spec 3.1 step 1a: a transfer method or payment flow plug402 v0.1 does not pay."""
-    if "assetTransferMethod" in extra and extra["assetTransferMethod"] != "eip3009":
-        return f"transfer method {extra['assetTransferMethod']!r} is not in v0.1"
-    if "paymentFlow" in extra and extra["paymentFlow"] not in PAYMENT_FLOWS:
-        return f"unknown payment flow {extra['paymentFlow']!r}"
+    """Spec 3.1 step 1a: a transfer method or payment flow plug402 v0.1 does not pay.
+
+    A JSON ``null`` counts as absent, as in the official TypeScript SDK.
+    """
+    method = extra.get("assetTransferMethod")
+    if method is not None and method != "eip3009":
+        return f"transfer method {method!r} is not in v0.1"
+    flow = extra.get("paymentFlow")
+    if flow is not None and flow not in PAYMENT_FLOWS:
+        return f"unknown payment flow {flow!r}"
     return None
 
 

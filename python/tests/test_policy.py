@@ -194,9 +194,10 @@ def test_step0_max_timeout_must_be_a_positive_integer(timeout: object) -> None:
     [
         ({"assetTransferMethod": "permit2"}, "unsupported"),
         ({"assetTransferMethod": "erc7710"}, "unsupported"),
-        ({"assetTransferMethod": None}, "unsupported"),  # present and not eip3009
+        ({"assetTransferMethod": None}, "within-policy"),  # JSON null counts as absent
         ({"assetTransferMethod": "eip3009"}, "within-policy"),
         ({"paymentFlow": "layaway"}, "unsupported"),
+        ({"paymentFlow": None}, "within-policy"),  # JSON null counts as absent
         ({"paymentFlow": "authorization"}, "within-policy"),
         ({"paymentFlow": "upfront"}, "within-policy"),
         ({"paymentFlow": "escrow"}, "within-policy"),

@@ -345,7 +345,7 @@ class Engine:
         if family == "eip155":
             if "evm" not in self._signers:
                 return "no EVM signer configured"
-            if extra.get("assetTransferMethod", "eip3009") != "eip3009":
+            if extra.get("assetTransferMethod") not in (None, "eip3009"):  # null counts as absent
                 return "only the EIP-3009 transfer method is implemented"
         elif family == "solana":
             if "svm" not in self._signers:

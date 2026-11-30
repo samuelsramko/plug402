@@ -192,6 +192,14 @@ def test_unsupported_transfer_method_or_flow_is_not_paid(extra: dict) -> None:
     assert exc.value.reasons == ["unsupported"] and spy.calls == 0
 
 
+def test_null_transfer_method_and_flow_count_as_absent() -> None:
+    extra = {"name": "USDC", "version": "2", "assetTransferMethod": None, "paymentFlow": None}
+    server = MockX402Server([evm_req(extra=extra)])
+    auth = X402Auth(EVM_ACCOUNT, POLICY)
+    assert get(auth, server).status_code == 200 and server.errors == []  # an EIP-3009 payment
+    assert only_receipt(auth).status == "settled"
+
+
 def test_unsupported_solana_transaction_version() -> None:
     spy = SpySvmSigner()
     req = svm_req(extra={"feePayer": svm_req()["extra"]["feePayer"], "transactionVersions": [7]})
