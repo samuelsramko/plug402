@@ -1,0 +1,27 @@
+[versions]
+kotlin = "2.4.21"
+kotlinx-serialization = "1.13.0"
+kotlinx-coroutines = "1.11.0"
+okhttp = "5.5.1"
+ktor = "3.6.2"
+# web3j 4.12.x is the newest line that runs on Java 17; 4.14+ and 5.x/6.x need Java 21.
+# The signer only uses Credentials, Sign and StructuredDataEncoder, which are the same in 6.x
+# (CI also runs the web3j tests against 6.1.0 on JDK 21: -Pplug402.web3jTestVersion=6.1.0).
+web3j = "4.12.3"
+sol4k = "0.9.0"
+junit = "5.14.5"
+
+[libraries]
+kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
+kotlin-serialization-plugin = { module = "org.jetbrains.kotlin:kotlin-serialization", version.ref = "kotlin" }
+kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization" }
+kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
+okhttp = { module = "com.squareup.okhttp3:okhttp", version.ref = "okhttp" }
+okhttp-mockwebserver3 = { module = "com.squareup.okhttp3:mockwebserver3", version.ref = "okhttp" }
+ktor-client-core = { module = "io.ktor:ktor-client-core", version.ref = "ktor" }
+ktor-client-mock = { module = "io.ktor:ktor-client-mock", version.ref = "ktor" }
+web3j-crypto = { module = "org.web3j:crypto", version.ref = "web3j" }
+sol4k = { module = "org.sol4k:sol4k", version.ref = "sol4k" }
+junit-bom = { module = "org.junit:junit-bom", version.ref = "junit" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter" }
+junit-platform-launcher = { module = "org.junit.platform:junit-platform-launcher" }

@@ -1,0 +1,7 @@
+# Gradle and Kotlin build state (build/ and .gradle/ are ignored at the repo root)
+.kotlin/
+buildSrc/.kotlin/
+local.properties
+*.iml
+.idea/
+out/
