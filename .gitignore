@@ -1,0 +1,22 @@
+# secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+keys/
+
+# build output
+node_modules/
+dist/
+target/
+build/
+.gradle/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# local receipts
+*.receipts.jsonl
+.DS_Store

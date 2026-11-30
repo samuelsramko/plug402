@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/samuelsramko/plug402/spec/policy.schema.json",
+  "title": "plug402 spend policy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "networks",
+    "limits"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "networks": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 3
+      },
+      "uniqueItems": true
+    },
+    "schemes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "uniqueItems": true,
+      "default": [
+        "exact"
+      ]
+    },
+    "payTo": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      ]
+    },
+    "limits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "network",
+          "asset",
+          "maxPerRequest"
+        ],
+        "properties": {
+          "network": {
+            "type": "string",
+            "pattern": "^(\\*|[-a-z0-9]{3,8}:(\\*|[-_a-zA-Z0-9]{1,32}))$"
+          },
+          "asset": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxPerRequest": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "maxPerDay": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          },
+          "askAbove": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)$"
+          }
+        }
+      }
+    },
+    "maxPaymentsPerMinute": {
+      "type": "integer",
+      "minimum": 1
+    }
+  }
+}
