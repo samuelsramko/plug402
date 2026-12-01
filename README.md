@@ -21,6 +21,7 @@ Every add-on enforces the same **spend policy** — maximum per request, daily b
 
 - `spec/` — the contract all four languages implement: wire format summary, spend policy and its JSON schema, receipts, and conformance vectors.
 - `ts/`, `python/`, `rust/`, `kotlin/` — one add-on family per language.
+- `e2e/server/` — a local x402 resource server (official `@x402/express`, testnet facilitator) for the optional end-to-end tests on Base Sepolia and Solana devnet.
 
 ## License
 
