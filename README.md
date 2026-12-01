@@ -6,7 +6,7 @@
 
 | Registry | Package | Status | Install |
 |---|---|---|---|
-| npm | [`plug402`](ts/) | first publish in progress (0.1.0 staged on 2026-12-01, not yet released) | `npm install plug402` |
+| npm | [`plug402`](ts/) | first publish in progress (staged on 2026-12-01, not yet released) | `npm install plug402` |
 | PyPI | [`plug402`](python/) | not yet | `pip install "plug402[httpx,evm]"` |
 | crates.io | [`plug402`](rust/) | not yet; use the git dependency | `plug402 = { git = "https://github.com/samuelsramko/plug402", features = ["alloy", "reqwest"] }` |
 | Maven Central | [`io.github.samuelsramko:plug402-*`](kotlin/) | not yet | `implementation("io.github.samuelsramko:plug402-okhttp:0.1.0")` |
