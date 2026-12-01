@@ -18,19 +18,30 @@ publish job of `release-maven.yml` sees them.
 
 ## One-time setup (owner)
 
+Where things stand (2026-12-01):
+
+| Registry | Done | Still to do |
+|---|---|---|
+| GitHub | environments `npm`, `pypi`, `crates-io`, `maven-central` exist | recommended: tag rules on each environment (below) |
+| npm | 0.1.0 published by hand; under npm's new-package review (the registry shows a `0.0.0-stage` placeholder until it clears) | after the review: add the trusted publisher (step 2) |
+| PyPI | pending publisher registered (`release-pypi.yml`, environment `pypi`) | nothing: the first `python-v*` tag publishes |
+| crates.io | 0.1.0 published by hand (tag `rust-v0.1.0`) | add the trusted publisher (step 2) before the next `rust-v*` tag |
+| Maven Central | the four secrets are in the `maven-central` environment | namespace `io.github.samuelsramko` must show *Verified* before the first `kotlin-v*` tag |
+
 ### GitHub environments (all registries)
 
-Settings → Environments → New environment, once per registry: `npm`, `pypi`, `crates-io`,
-`maven-central`. In each, under *Deployment branches and tags*, choose *Selected branches and tags*
-and add a tag rule: `ts-v*`, `python-v*`, `rust-v*`, `kotlin-v*` respectively. Optionally add
-yourself as a *Required reviewer* to approve every publish by hand. A tag ruleset (Settings →
-Rules → Rulesets, target tags `*-v*`) can also restrict who may create and delete release tags.
+Settings → Environments: `npm`, `pypi`, `crates-io`, `maven-central` (created). Recommended: in
+each, under *Deployment branches and tags*, choose *Selected branches and tags* and add a tag rule:
+`ts-v*`, `python-v*`, `rust-v*`, `kotlin-v*` respectively. Optionally add yourself as a *Required
+reviewer* to approve every publish by hand. A tag ruleset (Settings → Rules → Rulesets, target
+tags `*-v*`) can also restrict who may create and delete release tags.
 
 ### npm
 
 1. Publish the first version by hand (a trusted publisher can only be added to an existing
    package; this needs your 2FA). In `ts/`: `npm ci --ignore-scripts && npm publish --access public`
-   (`prepack` builds `dist/`). This first version has no provenance.
+   (`prepack` builds `dist/`). This first version has no provenance. *Done for 0.1.0; npm's
+   review of the new package is pending.*
 2. npmjs.com → package `plug402` → Settings → Trusted publishing → GitHub Actions:
    user `samuelsramko`, repository `plug402`, workflow filename `release-npm.yml`,
    environment `npm`.
@@ -45,14 +56,16 @@ pypi.org → Account settings → Publishing → *Add a new pending publisher* (
 name `plug402`, owner `samuelsramko`, repository name `plug402`, workflow name
 `release-pypi.yml`, environment name `pypi`. This works before the first upload: the first
 successful run creates the project, and the pending publisher becomes a regular one. A pending
-publisher does not reserve the name, so release soon after adding it.
+publisher does not reserve the name, so release soon after adding it. *Done: the pending publisher
+is registered.*
 
 ### crates.io
 
 1. Publish the first version by hand (trusted publishing works only for a crate that exists):
    crates.io → Account Settings → API Tokens → New token, scope `publish-new`, short expiry.
    `cargo login` (paste the token at the prompt), then in `rust/`: `cargo publish --locked`.
-   Afterwards revoke the token on crates.io and run `cargo logout`.
+   Afterwards revoke the token on crates.io and run `cargo logout`. *Done for 0.1.0 (tag
+   `rust-v0.1.0`, pushed before this workflow existed, so it ran nothing; do not re-tag).*
 2. crates.io → crate `plug402` → Settings → Trusted Publishing → Add (GitHub): repository owner
    `samuelsramko`, repository name `plug402`, workflow filename `release-crates.yml`,
    environment `crates-io`.
@@ -66,19 +79,27 @@ publisher does not reserve the name, so release soon after adding it.
 2. Account → *Generate User Token*: a username and password for uploads (not your login).
 3. A GPG key with a passphrase: `gpg --full-generate-key`. Publish the public key, which Central
    uses to check the signatures: `gpg --keyserver keyserver.ubuntu.com --send-keys <key id>`.
-4. Add the four secrets to the `maven-central` environment without printing them, for example:
+4. Add the four secrets to the `maven-central` environment, named like the Gradle properties
+   they become (GitHub shows the names uppercased; the workflow's lookups ignore case). *Done.*
+   To replace one without printing it, for example:
 
    ```sh
-   gpg --export-secret-keys --armor <key id> | gh secret set SIGNING_IN_MEMORY_KEY --env maven-central -R samuelsramko/plug402
-   gh secret set SIGNING_IN_MEMORY_KEY_PASSWORD --env maven-central -R samuelsramko/plug402   # prompts
-   gh secret set MAVEN_CENTRAL_USERNAME --env maven-central -R samuelsramko/plug402           # prompts
-   gh secret set MAVEN_CENTRAL_PASSWORD --env maven-central -R samuelsramko/plug402           # prompts
+   gpg --export-secret-keys --armor <key id> | gh secret set ORG_GRADLE_PROJECT_signingInMemoryKey --env maven-central -R samuelsramko/plug402
+   gh secret set ORG_GRADLE_PROJECT_signingInMemoryKeyPassword --env maven-central -R samuelsramko/plug402   # prompts
+   gh secret set ORG_GRADLE_PROJECT_mavenCentralUsername --env maven-central -R samuelsramko/plug402         # prompts
+   gh secret set ORG_GRADLE_PROJECT_mavenCentralPassword --env maven-central -R samuelsramko/plug402         # prompts
    ```
 
-   The workflow passes them to Gradle as `ORG_GRADLE_PROJECT_signingInMemoryKey`,
-   `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword`, `ORG_GRADLE_PROJECT_mavenCentralUsername` and
-   `ORG_GRADLE_PROJECT_mavenCentralPassword`. Local builds need none of them: without a key,
-   nothing is signed (`./gradlew build publishToMavenLocal` works as before).
+   | Secret | Value |
+   |---|---|
+   | `ORG_GRADLE_PROJECT_mavenCentralUsername` | the user token's username |
+   | `ORG_GRADLE_PROJECT_mavenCentralPassword` | the user token's password |
+   | `ORG_GRADLE_PROJECT_signingInMemoryKey` | the ASCII-armored private key |
+   | `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` | its passphrase |
+
+   The publish job exposes each under the same environment variable name, which Gradle reads as
+   a project property. Local builds need none of them: without a key, nothing is signed
+   (`./gradlew build publishToMavenLocal` works as before).
 
 ## Release procedure
 

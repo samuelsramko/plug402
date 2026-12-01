@@ -2,7 +2,7 @@
 
 **x402 payments for the Rust SDKs you already use.** When an HTTP request comes back `402 Payment Required`, plug402 reads the payment requirements, checks them against your **spend policy**, signs with the signer you already have (any `alloy` signer, any `solana-signer`), retries the request **once** with the payment attached, and writes a **receipt**.
 
-> Status: **v0.1 in development.** Not yet on crates.io. Testnets only.
+> Status: **v0.1**, on [crates.io](https://crates.io/crates/plug402). Testnets only.
 
 There is no official Rust x402 SDK yet, so this crate implements the x402 client itself, strictly following the official specification ([x402-foundation/x402](https://github.com/x402-foundation/x402) `specs/`). Its EVM and Solana output is checked byte for byte against vectors generated from the official TypeScript SDK (`spec/vectors/`).
 
@@ -26,7 +26,7 @@ Features are additive; `default = []` (core only). plug402 does not pick a TLS s
 
 ```toml
 [dependencies]
-plug402 = { git = "https://github.com/samuelsramko/plug402", features = ["alloy", "reqwest"] }
+plug402 = { version = "0.1", features = ["alloy", "reqwest"] }
 ```
 
 ## EVM with alloy and reqwest

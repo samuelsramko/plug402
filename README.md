@@ -6,9 +6,9 @@
 
 | Registry | Package | Status | Install |
 |---|---|---|---|
-| npm | [`plug402`](ts/) | first publish in progress (staged on 2026-12-01, not yet released) | `npm install plug402` |
+| npm | [`plug402`](ts/) | 0.1.0 published, awaiting npm's new-package review (until then the registry shows a placeholder) | `npm install plug402` |
 | PyPI | [`plug402`](python/) | not yet | `pip install "plug402[httpx,evm]"` |
-| crates.io | [`plug402`](rust/) | not yet; use the git dependency | `plug402 = { git = "https://github.com/samuelsramko/plug402", features = ["alloy", "reqwest"] }` |
+| crates.io | [`plug402`](rust/) | [0.1.0](https://crates.io/crates/plug402) | `plug402 = { version = "0.1", features = ["alloy", "reqwest"] }` |
 | Maven Central | [`io.github.samuelsramko:plug402-*`](kotlin/) | not yet | `implementation("io.github.samuelsramko:plug402-okhttp:0.1.0")` |
 
 Each registry has its own release workflow and tag; see [RELEASING.md](RELEASING.md).

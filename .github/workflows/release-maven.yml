@@ -14,12 +14,13 @@
 # - Create a GPG key with a passphrase, publish its public key to a keyserver
 #   (keys.openpgp.org or keyserver.ubuntu.com), export the private key with
 #   `gpg --export-secret-keys --armor <key id>`.
-# - GitHub: create the environment `maven-central` (Settings -> Environments), limited to tags
-#   kotlin-v*, with these four environment secrets:
-#     MAVEN_CENTRAL_USERNAME          the user token's username
-#     MAVEN_CENTRAL_PASSWORD          the user token's password
-#     SIGNING_IN_MEMORY_KEY           the ASCII-armored private key
-#     SIGNING_IN_MEMORY_KEY_PASSWORD  its passphrase
+# - GitHub: the environment `maven-central` (Settings -> Environments; best limited to tags
+#   kotlin-v*) holds four environment secrets, named like the Gradle properties they become
+#   (GitHub shows secret names uppercased; lookups ignore case):
+#     ORG_GRADLE_PROJECT_mavenCentralUsername         the user token's username
+#     ORG_GRADLE_PROJECT_mavenCentralPassword         the user token's password
+#     ORG_GRADLE_PROJECT_signingInMemoryKey           the ASCII-armored private key
+#     ORG_GRADLE_PROJECT_signingInMemoryKeyPassword   its passphrase
 #
 # Fails before uploading unless the tag is exactly kotlin-v<version in kotlin/gradle.properties>
 # (not a -SNAPSHOT), the tagged commit is on main, the build and tests pass, and exactly the five
@@ -128,10 +129,10 @@ jobs:
           cache-disabled: true
       - name: Upload a signed deployment to the Central Portal
         env:
-          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
-          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
-          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
-          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.ORG_GRADLE_PROJECT_mavenCentralUsername }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.ORG_GRADLE_PROJECT_mavenCentralPassword }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.ORG_GRADLE_PROJECT_signingInMemoryKey }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.ORG_GRADLE_PROJECT_signingInMemoryKeyPassword }}
         run: |
           missing=0
           for name in ORG_GRADLE_PROJECT_mavenCentralUsername ORG_GRADLE_PROJECT_mavenCentralPassword \
