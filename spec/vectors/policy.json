@@ -2051,6 +2051,58 @@
         "decision": "allow",
         "reason": "within-policy"
       }
+    },
+    {
+      "name": "null splits count as absent",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": [
+          "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+        ],
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+        "amount": "150000",
+        "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+        "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4",
+          "splits": null
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "allow",
+        "reason": "within-policy"
+      }
     }
   ]
 }
