@@ -2,7 +2,16 @@
 
 **x402 payments for the blockchain SDK you already use.** Plug-and-play add-ons for TypeScript, Python, Rust and Kotlin that let your HTTP client pay for `402 Payment Required` resources with the signer you already have — viem, ethers, Solana Kit or web3.js, web3.py or eth-account, alloy or solana-sdk, web3j or sol4k — under a **spend policy** you control.
 
-> Status: **v0.1 in development.** Not yet published to any registry. Testnets only.
+> Status: **v0.1.** Testnets only.
+
+| Registry | Package | Status | Install |
+|---|---|---|---|
+| npm | [`plug402`](ts/) | first publish in progress (0.1.0 staged on 2026-12-01, not yet released) | `npm install plug402` |
+| PyPI | [`plug402`](python/) | not yet | `pip install "plug402[httpx,evm]"` |
+| crates.io | [`plug402`](rust/) | not yet; use the git dependency | `plug402 = { git = "https://github.com/samuelsramko/plug402", features = ["alloy", "reqwest"] }` |
+| Maven Central | [`io.github.samuelsramko:plug402-*`](kotlin/) | not yet | `implementation("io.github.samuelsramko:plug402-okhttp:0.1.0")` |
+
+Each registry has its own release workflow and tag; see [RELEASING.md](RELEASING.md).
 
 ## Why
 

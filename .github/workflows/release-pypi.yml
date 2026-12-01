@@ -1,0 +1,116 @@
+# Publishes the Python package (python/, PyPI project `plug402`) when a tag python-vX.Y.Z is pushed.
+#
+# PyPI trusted publishing (OIDC): no PyPI token is stored anywhere. The publish job exchanges its
+# GitHub OIDC token for a short-lived upload token and uploads PEP 740 attestations with the files.
+#
+# One-time setup by the owner (see RELEASING.md), possible before the first upload:
+# - pypi.org -> Account settings -> Publishing -> add a *pending publisher* (GitHub):
+#   PyPI project name plug402, owner samuelsramko, repository plug402,
+#   workflow name release-pypi.yml, environment name pypi.
+#   The first successful run creates the project; the pending publisher becomes a normal one.
+# - GitHub: create the environment `pypi` (Settings -> Environments), limited to tags python-v*.
+#
+# Fails before publishing unless the tag is exactly python-v<version in pyproject.toml>, that
+# version equals plug402.__version__, the tagged commit is on main, the tests pass and the sdist
+# and wheel hold exactly the expected files.
+
+name: release-pypi
+
+on:
+  push:
+    tags: ["python-v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-pypi
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: check the tag, test and build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to check that the tagged commit is on main
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: The tag matches pyproject.toml and __version__, and the commit is on main
+        run: |
+          version=$(python -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          module_version=$(python -I -c 'import sys; sys.path.insert(0, "src"); import plug402; print(plug402.__version__)')
+          if [ "$version" != "$module_version" ]; then
+            echo "::error::pyproject.toml version $version differs from plug402.__version__ $module_version"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "python-v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match python/pyproject.toml version $version (expected python-v$version)"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the tagged commit $GITHUB_SHA is not on main"
+            exit 1
+          fi
+          echo "releasing plug402 $version"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[all]" pytest ruff build twine
+      - name: Lint
+        run: |
+          ruff check src tests
+          ruff format --check src tests
+      - name: Core imports without third-party packages
+        run: python -I -c "import sys; sys.path.insert(0, 'src'); import plug402; assert not any(m in sys.modules for m in ('x402', 'httpx', 'requests', 'web3'))"
+      - name: Test (offline; spec vectors and the mock x402 server)
+        run: python -m pytest
+      - name: Build the sdist and wheel
+        run: python -m build
+      - name: Check the sdist and wheel
+        run: |
+          twine check --strict dist/*
+          python -I - <<'EOF'
+          import os, tarfile, tomllib, zipfile
+          version = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]
+          sdist_name, wheel_name = f"plug402-{version}.tar.gz", f"plug402-{version}-py3-none-any.whl"
+          assert sorted(os.listdir("dist")) == sorted([sdist_name, wheel_name]), os.listdir("dist")
+          wheel = zipfile.ZipFile(f"dist/{wheel_name}").namelist()
+          sdist = tarfile.open(f"dist/{sdist_name}").getnames()
+          expected = {"__init__.py", "_engine.py", "errors.py", "httpx.py", "ledger.py", "policy.py",
+                      "py.typed", "requests.py", "signers.py", "web3.py"}
+          assert {n.split("/")[-1] for n in wheel if n.startswith("plug402/")} == expected, wheel
+          assert not [n for n in wheel + sdist if "test" in n.split("/")[-1] or n.endswith((".env", ".jsonl"))]
+          assert any(n.endswith("LICENSE") for n in wheel) and any(n.endswith("LICENSE") for n in sdist)
+          print(wheel_name, len(wheel), "files;", sdist_name, len(sdist), "files")
+          EOF
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: python-dist
+          path: python/dist/
+          if-no-files-found: error
+
+  publish:
+    name: publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/plug402/
+    permissions:
+      id-token: write # PyPI trusted publishing (OIDC) and PEP 740 attestations
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true

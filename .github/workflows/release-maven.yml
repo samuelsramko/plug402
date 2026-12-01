@@ -1,0 +1,147 @@
+# Uploads the Kotlin/JVM libraries (kotlin/, io.github.samuelsramko:plug402-{core,okhttp,ktor,web3j,sol4k})
+# to Maven Central through the Sonatype Central Portal when a tag kotlin-vX.Y.Z is pushed.
+#
+# Maven Central has no OIDC trusted publishing: the upload uses a Central Portal user token and a
+# GPG signing key, kept as secrets of the GitHub environment `maven-central` and only exposed to
+# the publish job. The upload is not automatically released (automaticRelease = false in
+# kotlin/buildSrc/src/main/kotlin/plug402.published.gradle.kts): after the run, a human checks the
+# deployment on https://central.sonatype.com/publishing/deployments and clicks Publish.
+#
+# One-time setup by the owner (see RELEASING.md):
+# - Register at https://central.sonatype.com and verify the namespace io.github.samuelsramko
+#   (sign in with GitHub, or the GitHub repository verification the portal offers).
+# - Central Portal -> account -> Generate User Token (a username/password pair for uploads).
+# - Create a GPG key with a passphrase, publish its public key to a keyserver
+#   (keys.openpgp.org or keyserver.ubuntu.com), export the private key with
+#   `gpg --export-secret-keys --armor <key id>`.
+# - GitHub: create the environment `maven-central` (Settings -> Environments), limited to tags
+#   kotlin-v*, with these four environment secrets:
+#     MAVEN_CENTRAL_USERNAME          the user token's username
+#     MAVEN_CENTRAL_PASSWORD          the user token's password
+#     SIGNING_IN_MEMORY_KEY           the ASCII-armored private key
+#     SIGNING_IN_MEMORY_KEY_PASSWORD  its passphrase
+#
+# Fails before uploading unless the tag is exactly kotlin-v<version in kotlin/gradle.properties>
+# (not a -SNAPSHOT), the tagged commit is on main, the build and tests pass, and exactly the five
+# library modules (not plug402-testkit) publish to a local repository.
+
+name: release-maven
+
+on:
+  push:
+    tags: ["kotlin-v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-maven
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: check the tag and test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: kotlin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to check that the tagged commit is on main
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Validates the Gradle wrapper checksum. No cache in release builds.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+      - name: The tag matches the Gradle version and the commit is on main
+        id: version
+        run: |
+          version=$(./gradlew -q --no-daemon :plug402-core:properties --property version | sed -n 's/^version: //p')
+          case "$version" in
+            "" | *-SNAPSHOT)
+              echo "::error::kotlin/gradle.properties version '$version' is empty or a -SNAPSHOT"
+              exit 1 ;;
+          esac
+          if [ "$GITHUB_REF_NAME" != "kotlin-v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match kotlin/gradle.properties version $version (expected kotlin-v$version)"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the tagged commit $GITHUB_SHA is not on main"
+            exit 1
+          fi
+          echo "releasing io.github.samuelsramko:plug402-* $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Offline: unit tests, spec/vectors and the in-process mock x402 server.
+      - name: Build and test
+        run: ./gradlew build --no-daemon
+      - name: Test the web3j signer against web3j 6.x
+        run: ./gradlew :plug402-web3j:test -Pplug402.web3jTestVersion=6.1.0 --no-daemon
+      - name: Exactly the five library modules publish (unsigned, to a local repository)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          ./gradlew publishToMavenLocal -Dmaven.repo.local="$RUNNER_TEMP/m2" --no-daemon
+          repo="$RUNNER_TEMP/m2/io/github/samuelsramko"
+          ls "$repo"
+          for m in plug402-core plug402-okhttp plug402-ktor plug402-web3j plug402-sol4k; do
+            for f in "$m-$VERSION.pom" "$m-$VERSION.module" "$m-$VERSION.jar" "$m-$VERSION-sources.jar" "$m-$VERSION-javadoc.jar"; do
+              if [ ! -f "$repo/$m/$VERSION/$f" ]; then
+                echo "::error::missing $m/$VERSION/$f"
+                exit 1
+              fi
+            done
+          done
+          if [ "$(ls "$repo" | wc -l)" -ne 5 ] || grep -l plug402-testkit "$repo"/*/"$VERSION"/*.pom "$repo"/*/"$VERSION"/*.module; then
+            echo "::error::only the five library modules may be published, and none may depend on plug402-testkit"
+            exit 1
+          fi
+
+  publish:
+    name: upload to Maven Central (released by hand on the Central Portal)
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: maven-central
+      url: https://central.sonatype.com/publishing/deployments
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: kotlin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-disabled: true
+      - name: Upload a signed deployment to the Central Portal
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_IN_MEMORY_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_IN_MEMORY_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in ORG_GRADLE_PROJECT_mavenCentralUsername ORG_GRADLE_PROJECT_mavenCentralPassword \
+                      ORG_GRADLE_PROJECT_signingInMemoryKey ORG_GRADLE_PROJECT_signingInMemoryKeyPassword; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty: add its secret to the maven-central environment (see RELEASING.md)"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          ./gradlew publishToMavenCentral --no-daemon

@@ -1,0 +1,117 @@
+# Publishes the Rust crate (rust/, crate `plug402`) when a tag rust-vX.Y.Z is pushed.
+#
+# crates.io trusted publishing (OIDC): no crates.io token is stored anywhere.
+# rust-lang/crates-io-auth-action exchanges this job's GitHub OIDC token for a short-lived publish
+# token, and revokes it when the job ends.
+#
+# One-time setup by the owner (see RELEASING.md):
+# - The first version is published by hand with an API token (crates.io trusted publishing works
+#   only for a crate that exists): `cargo login` (token from crates.io -> Account Settings ->
+#   API Tokens, scope publish-new), then `cargo publish --locked` in rust/; delete the token after.
+# - Then on crates.io: crate plug402 -> Settings -> Trusted Publishing -> Add (GitHub):
+#   repository owner samuelsramko, repository name plug402, workflow filename release-crates.yml,
+#   environment crates-io.
+# - GitHub: create the environment `crates-io` (Settings -> Environments), limited to tags rust-v*.
+#
+# Fails before publishing unless the tag is exactly rust-v<version in rust/Cargo.toml>, the tagged
+# commit is on main, and fmt, clippy, the tests and a publish dry run pass.
+
+name: release-crates
+
+on:
+  push:
+    tags: ["rust-v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-crates
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: check the tag and test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      RUSTFLAGS: -D warnings
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to check that the tagged commit is on main
+          persist-credentials: false
+      - name: Toolchain (stable, via the runner's rustup)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup default stable
+          rustc --version
+      - name: The tag matches Cargo.toml and the commit is on main
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "plug402") | .version')
+          if [ -z "$version" ] || [ "$GITHUB_REF_NAME" != "rust-v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match rust/Cargo.toml version $version (expected rust-v$version)"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the tagged commit $GITHUB_SHA is not on main"
+            exit 1
+          fi
+          echo "releasing plug402 $version"
+      - name: Format
+        run: cargo fmt --check
+      - name: Clippy (all features, all targets)
+        run: cargo clippy --locked --all-features --all-targets -- -D warnings
+      - name: Clippy (core only)
+        run: cargo clippy --locked --no-default-features --all-targets -- -D warnings
+      - name: Tests (offline; spec vectors and the mock x402 server; e2e skips without PLUG402_E2E=1)
+        run: cargo test --locked --all-features
+      - name: Docs (as docs.rs builds them)
+        run: cargo doc --locked --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Package contents
+        run: |
+          cargo package --locked --list > "$RUNNER_TEMP/package.txt"
+          cat "$RUNNER_TEMP/package.txt"
+          if grep -E '(^|/)\.env|\.jsonl$|^tests/' "$RUNNER_TEMP/package.txt"; then
+            echo "::error::unexpected files in the crate package"
+            exit 1
+          fi
+      - name: Publish dry run (packages and builds the crate as crates.io will)
+        run: cargo publish --locked --dry-run
+
+  publish:
+    name: publish to crates.io
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/plug402
+    permissions:
+      contents: read
+      id-token: write # crates.io trusted publishing (OIDC)
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchain (stable, via the runner's rustup)
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
+      - name: Publish
+        run: cargo publish --locked
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

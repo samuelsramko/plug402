@@ -1,0 +1,102 @@
+# Publishes the TypeScript package (ts/, npm package `plug402`) when a tag ts-vX.Y.Z is pushed.
+#
+# npm trusted publishing (OIDC): no npm token is stored anywhere. npm (>= 11.5.1, on Node >= 22.14)
+# exchanges this job's GitHub OIDC token for a short-lived publish credential and attaches a
+# provenance attestation.
+#
+# One-time setup by the owner (see RELEASING.md):
+# - The first version is published by hand (`npm publish --access public` in ts/, with 2FA):
+#   a trusted publisher can only be added to a package that exists.
+# - Then on npmjs.com: package plug402 -> Settings -> Trusted publishing -> GitHub Actions:
+#   user samuelsramko, repository plug402, workflow filename release-npm.yml, environment npm.
+# - Trusted-publishing configurations created after 2026-09-03 may default to "stage publish":
+#   this workflow then stages the version, and a maintainer releases it on npmjs.com with 2FA.
+# - GitHub: create the environment `npm` (Settings -> Environments), limited to tags ts-v*.
+#
+# Fails before publishing unless the tag is exactly ts-v<version in ts/package.json>, the tagged
+# commit is on main, and the tests pass.
+
+name: release-npm
+
+on:
+  push:
+    tags: ["ts-v*"]
+
+permissions: {}
+
+concurrency:
+  group: release-npm
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: check the tag and test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # to check that the tagged commit is on main
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: The tag matches package.json and the commit is on main
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          if [ "$GITHUB_REF_NAME" != "ts-v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match ts/package.json version $version (expected ts-v$version)"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::the tagged commit $GITHUB_SHA is not on main"
+            exit 1
+          fi
+          echo "releasing plug402 $version"
+      # Dev dependencies (web3.js v1) pull optional native modules with install scripts; skip them.
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run typecheck
+      - name: Tests (offline; e2e tests skip without PLUG402_E2E=1)
+        run: node --test test/*.test.mjs
+      - name: Signing and selection vectors are up to date
+        run: node scripts/gen-vectors.mjs --check
+      - name: Package contents
+        run: npm pack --dry-run
+
+  publish:
+    name: publish to npm
+    needs: test
+    runs-on: ubuntu-latest
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/plug402
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) and the provenance attestation
+    defaults:
+      run:
+        working-directory: ts
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No registry-url and no cache: no .npmrc token placeholder, nothing restored from other runs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Node >= 22.14 and npm >= 11.5.1 (trusted publishing)
+        run: |
+          node_version=$(node --version)
+          npm_version=$(npm --version)
+          echo "node $node_version, npm $npm_version"
+          printf '%s\n' 22.14.0 "${node_version#v}" | sort -V -C || { echo "::error::Node $node_version is older than 22.14"; exit 1; }
+          printf '%s\n' 11.5.1 "$npm_version" | sort -V -C || { echo "::error::npm $npm_version is older than 11.5.1"; exit 1; }
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - name: Publish (trusted publishing, with provenance)
+        run: npm publish --access public --provenance
