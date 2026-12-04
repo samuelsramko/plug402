@@ -1,0 +1,59 @@
+name: mcp
+
+# The MCP server (mcp/, npm package `plug402-mcp`). It depends on the TypeScript package in ts/
+# (`"plug402": "file:../ts"`), so it is tested against the ts/ of the same commit.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mcp/**"
+      - "ts/**"
+      - "spec/**"
+      - ".github/workflows/mcp.yml"
+  pull_request:
+    paths:
+      - "mcp/**"
+      - "ts/**"
+      - "spec/**"
+      - ".github/workflows/mcp.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: |
+            ts/package-lock.json
+            mcp/package-lock.json
+      # Dev dependencies of ts/ (web3.js v1) pull optional native modules with install scripts; skip them.
+      - name: Build the plug402 TypeScript package (mcp depends on ../ts)
+        working-directory: ts
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+      - working-directory: mcp
+        run: npm ci --ignore-scripts
+      - working-directory: mcp
+        run: npm run build
+      - working-directory: mcp
+        run: npm run typecheck
+      - name: Tests (offline; e2e tests skip without PLUG402_E2E=1)
+        working-directory: mcp
+        run: node --test test/*.test.mjs
+      - name: Package contents
+        working-directory: mcp
+        run: npm pack --dry-run
