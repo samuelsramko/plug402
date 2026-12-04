@@ -1,0 +1,67 @@
+{
+  "name": "plug402-mcp",
+  "version": "0.1.0",
+  "description": "An MCP server that pays x402-protected HTTP APIs under the plug402 spend policy, and asks a person above a threshold.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/samuelsramko/plug402.git",
+    "directory": "mcp"
+  },
+  "homepage": "https://github.com/samuelsramko/plug402/tree/main/mcp#readme",
+  "bugs": "https://github.com/samuelsramko/plug402/issues",
+  "keywords": [
+    "x402",
+    "mcp",
+    "model-context-protocol",
+    "payments",
+    "http-402",
+    "spend-policy",
+    "claude-code",
+    "cursor"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=20.18.0"
+  },
+  "bin": {
+    "plug402-mcp": "dist/cli.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:e2e": "npm run build && PLUG402_E2E=1 node --test test/e2e.test.mjs",
+    "start": "node dist/cli.js",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "~2.4.0",
+    "@solana/kit": "^8.6.0",
+    "plug402": "file:../ts",
+    "viem": "^2.58.8",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "~2.4.0",
+    "@types/node": "^22.20.7",
+    "typescript": "~5.9.3"
+  },
+  "overrides": {
+    "ws": "^8.23.1"
+  }
+}
