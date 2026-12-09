@@ -53,6 +53,26 @@ test("JsonlLedger round trip: appended lines, last line per id wins, mode 0600",
   if (process.platform !== "win32") assert.equal(statSync(path).mode & 0o777, 0o600);
 });
 
+test("receipts from plug402 0.1 (no policyHash, no rule) still load and count; new ones keep both fields", async () => {
+  const path = join(mkdtempSync(join(tmpdir(), "plug402-")), "receipts.jsonl");
+  // A line exactly as plug402 0.1 wrote it.
+  appendFileSync(path, `${JSON.stringify(receipt({ id: "old", status: "settled", transaction: "0xabc" }))}\n`);
+  const ledger = new JsonlLedger(path);
+  const hash = `sha256:${"ab".repeat(32)}`;
+  await ledger.put(receipt({ id: "new", amount: "5", policyHash: hash, rule: "limits[1]" }));
+  const list = await new JsonlLedger(path).list();
+  assert.deepEqual(list.map(r => r.id), ["old", "new"]);
+  assert.ok(!("policyHash" in list[0]) && !("rule" in list[0]));
+  assert.equal(list[1].policyHash, hash);
+  assert.equal(list[1].rule, "limits[1]");
+  const state = ledgerState(list, "eip155:84532", receipt().asset, Date.parse("2026-11-30T12:00:30.000Z"));
+  assert.equal(state.spentToday, 10005n);
+  assert.equal(state.paymentsLastMinute, 2);
+  const memory = new MemoryLedger();
+  memory.put(receipt({ id: "old" }));
+  assert.ok(!("policyHash" in memory.list()[0]), "an absent field stays absent");
+});
+
 test("JsonlLedger skips a torn last line and non-receipt lines", async () => {
   const path = join(mkdtempSync(join(tmpdir(), "plug402-")), "receipts.jsonl");
   const ledger = new JsonlLedger(path);

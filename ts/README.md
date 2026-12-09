@@ -114,9 +114,10 @@ After approval the entry is decided again with the current state, because the li
 Every payment gets a receipt in the ledger. The default ledger is in memory (`pay.ledger`). For a file, use `new JsonlLedger("receipts.jsonl")`: one JSON object per line, mode 0600, and the last line for an `id` wins.
 
 ```json
-{"v":1,"id":"5f0c…","ts":"2026-11-30T12:00:00.000Z","origin":"https://api.example.com","network":"eip155:84532","asset":"0x036C…","amount":"10000","payTo":"0x…","scheme":"exact","x402Version":2,"decision":"allow","approvedBy":"policy","status":"settled","transaction":"0x…"}
+{"v":1,"id":"5f0c…","ts":"2026-11-30T12:00:00.000Z","origin":"https://api.example.com","network":"eip155:84532","asset":"0x036C…","amount":"10000","payTo":"0x…","scheme":"exact","x402Version":2,"decision":"allow","approvedBy":"policy","status":"settled","transaction":"0x…","policyHash":"sha256:e51c…35ba","rule":"limits[0]"}
 ```
 
+- `policyHash` is the policy the payment was decided under: `"sha256:"` and the SHA-256 of the policy's RFC 8785 canonical JSON (`null` members dropped; spec section 4.1), computed once by `wrapFetch` (`pay.policyHash`, or `policyHash(policy)`). `rule` is the limit rule that decided, `limits[i]` (zero-based): for `allow` the rule the payment stayed within, for `ask` the rule whose `askAbove` it crossed, from the decision made again after the human approved. Receipts written by plug402 0.1 have neither field.
 - A receipt is written `pending` before the paid request is sent, so concurrent requests count it. Then:
   - `settled` when the settlement header (`PAYMENT-RESPONSE`, v1 `X-PAYMENT-RESPONSE`) says `success: true`, whatever the HTTP status;
   - stays `pending`, with the transaction recorded, on `success: false` with `errorReason: "settlement_pending"`;

@@ -1,15 +1,20 @@
 #!/usr/bin/env node
-// Generates spec/vectors/evm-exact.json, svm-exact.json and selection.json.
+// Generates spec/vectors/evm-exact.json, svm-exact.json, selection.json and
+// policy-hash.json.
 //
 // Signing vectors come from the official x402 TypeScript SDK (@x402/core,
 // @x402/evm, @x402/svm) with public test keys, a fixed clock, fixed random
 // bytes and a mock Solana RPC; nothing touches the network. Selection vectors
 // are written by hand below and checked against plug402's implementation
-// (run `npm run build` first; `npm run vectors` does both).
+// (run `npm run build` first; `npm run vectors` does both). Policy-hash vectors
+// are JSON texts written by hand below; their expected canonical forms and
+// hashes come from a reference RFC 8785 implementation in this script and
+// node:crypto, and are checked against plug402's implementation.
 //
 // Usage: node scripts/gen-vectors.mjs [--check]
 //   --check  compare with the committed files instead of writing them.
 
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +41,15 @@ import {
   verifySignature,
 } from "@solana/kit";
 
-import { parsePolicy, selectRequirement, normalizeRequirement, sameAddress } from "../dist/index.js";
+import {
+  canonicalJson,
+  decideNormalized,
+  normalizeRequirement,
+  parsePolicy,
+  policyHash,
+  sameAddress,
+  selectRequirement,
+} from "../dist/index.js";
 import {
   MOCK_RPC_URL,
   TOKEN_PROGRAM,
@@ -475,7 +488,13 @@ const evmV1 = (amount, network = "base-sepolia") => ({
 
 const noState = { spentToday: [], paymentsLastMinute: 0 };
 const e = (index, decision, reason) => ({ index, decision, reason });
-const paid = (index, decision) => ({ index, decision, approvedBy: decision === "allow" ? "policy" : "human" });
+// rule: index of the limit rule in the case's policy (basePolicy: 0 for evm, 1 for sol).
+const paid = (index, decision, rule) => ({
+  index,
+  decision,
+  approvedBy: decision === "allow" ? "policy" : "human",
+  rule: `limits[${rule}]`,
+});
 const ask = (r, x402Version = 2) => {
   const n = normalizeRequirement(r, x402Version);
   return { scheme: n.scheme, network: n.network, asset: n.asset, amount: n.amount.toString(), payTo: n.payTo, origin: ORIGIN };
@@ -496,26 +515,26 @@ function selectionCases() {
     accepts,
     state,
     approval,
-    expected,
+    expected: expected.paid ? { ...expected, paid: withPolicyHash(expected.paid, policy) } : expected,
   });
   return [
     c("single entry within policy", { accepts: [evm("10000")] }, {
       entries: [e(0, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(0, "allow"),
+      paid: paid(0, "allow", 0),
     }),
     c("first allowed entry in server order wins", { accepts: [sol("10000"), evm("10000")] }, {
       entries: [e(0, "allow", "within-policy"), e(1, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(0, "allow"),
+      paid: paid(0, "allow", 1),
     }),
     c("denied entries are skipped", { accepts: [evm("10000", { network: "eip155:8453" }), sol("10000")] }, {
       entries: [e(0, "deny", "network-not-allowed"), e(1, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(1, "allow"),
+      paid: paid(1, "allow", 1),
     }),
     c("a later allow beats an earlier ask; the callback is not called", {
       accepts: [evm("60000"), sol("10000")],
@@ -524,13 +543,13 @@ function selectionCases() {
       entries: [e(0, "ask", "needs-approval"), e(1, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(1, "allow"),
+      paid: paid(1, "allow", 1),
     }),
     c("ask approved by the callback", { accepts: [evm("60000")], approval: "approve" }, {
       entries: [e(0, "ask", "needs-approval")],
       approvalRequest: ask(evm("60000")),
       outcome: "pay",
-      paid: paid(0, "ask"),
+      paid: paid(0, "ask", 0),
     }),
     c("ask rejected by the callback", { accepts: [evm("60000")], approval: "reject" }, {
       entries: [e(0, "ask", "needs-approval")],
@@ -549,13 +568,13 @@ function selectionCases() {
       entries: [e(0, "deny", "scheme-not-allowed"), e(1, "ask", "needs-approval"), e(2, "ask", "needs-approval")],
       approvalRequest: ask(evm("60000")),
       outcome: "pay",
-      paid: paid(1, "ask"),
+      paid: paid(1, "ask", 0),
     }),
     c("ask, then an entry over the limit; approved", { accepts: [evm("60000"), sol("300000")], approval: "approve" }, {
       entries: [e(0, "ask", "needs-approval"), e(1, "deny", "over-per-request")],
       approvalRequest: ask(evm("60000")),
       outcome: "pay",
-      paid: paid(0, "ask"),
+      paid: paid(0, "ask", 0),
     }),
     c("all denied: a reason for every entry; the callback is not called", {
       accepts: [
@@ -592,7 +611,7 @@ function selectionCases() {
       entries: [e(0, "deny", "over-daily"), e(1, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(1, "allow"),
+      paid: paid(1, "allow", 1),
     }),
     c("the rate limit applies to every entry", {
       accepts: [evm("10000"), sol("10000")],
@@ -606,7 +625,7 @@ function selectionCases() {
       entries: [e(0, "deny", "payto-not-allowed"), e(1, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(1, "allow"),
+      paid: paid(1, "allow", 1),
     }),
     c("v1: an unknown network name is skipped", {
       x402Version: 1,
@@ -615,7 +634,7 @@ function selectionCases() {
       entries: [e(0, "deny", "network-not-allowed"), e(1, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(1, "allow"),
+      paid: paid(1, "allow", 0),
     }),
     c("v1: ask approved; the callback sees CAIP-2 and the v2 amount name", {
       x402Version: 1,
@@ -625,7 +644,7 @@ function selectionCases() {
       entries: [e(0, "ask", "needs-approval")],
       approvalRequest: ask(evmV1("60000"), 1),
       outcome: "pay",
-      paid: paid(0, "ask"),
+      paid: paid(0, "ask", 0),
     }),
     c("insecure origin: plain http to a non-loopback host refuses every entry", {
       origin: "http://api.example.com",
@@ -640,13 +659,13 @@ function selectionCases() {
       entries: [e(0, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(0, "allow"),
+      paid: paid(0, "allow", 0),
     }),
     c("http://127.0.0.1 is loopback, not an insecure origin", { origin: "http://127.0.0.1:8080", accepts: [sol("10000")] }, {
       entries: [e(0, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(0, "allow"),
+      paid: paid(0, "allow", 1),
     }),
     c("allowHttp: true allows a plain http origin", {
       policy: { ...basePolicy, allowHttp: true },
@@ -656,7 +675,7 @@ function selectionCases() {
       entries: [e(0, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(0, "allow"),
+      paid: paid(0, "allow", 0),
     }),
     c("no signer for the chain: unsupported, the next entry is paid", {
       signers: ["eip155"],
@@ -665,7 +684,7 @@ function selectionCases() {
       entries: [e(0, "deny", "unsupported"), e(1, "allow", "within-policy")],
       approvalRequest: null,
       outcome: "pay",
-      paid: paid(1, "allow"),
+      paid: paid(1, "allow", 0),
     }),
     c("unsupported is checked after the policy; an unpayable ask never reaches the callback", {
       signers: ["eip155"],
@@ -695,10 +714,21 @@ async function simulate(c) {
     outcome: "deny",
   };
   const pick = selection.pick;
-  if (pick?.decision === "allow") return { ...out, outcome: "pay", paid: paid(pick.index, "allow") };
+  const hash = policyHash(policy);
+  const receiptOf = (index, decision, ruleIndex) => {
+    const { rule, ...rest } = paid(index, decision, ruleIndex);
+    return { ...rest, policyHash: hash, rule };
+  };
+  if (pick?.decision === "allow") {
+    return { ...out, outcome: "pay", paid: receiptOf(pick.index, "allow", selection.entries[pick.index].ruleIndex) };
+  }
   if (pick?.decision === "ask" && c.approval !== "absent") {
     out.approvalRequest = ask(c.accepts[pick.index], c.x402Version);
-    if (c.approval === "approve") return { ...out, outcome: "pay", paid: paid(pick.index, "ask") };
+    if (c.approval === "approve") {
+      // The receipt records the rule of the decision made again after approval (section 3.2, step 3).
+      const again = decideNormalized(policy, normalizeRequirement(c.accepts[pick.index], c.x402Version), state);
+      return { ...out, outcome: "pay", paid: receiptOf(pick.index, "ask", again.ruleIndex) };
+    }
   }
   return out;
 }
@@ -711,10 +741,176 @@ async function selectionVectors() {
     description: [
       "plug402 selection vectors: choosing among `accepts` (spec/README.md section 3.2). Hand-written in ts/scripts/gen-vectors.mjs and checked against the TypeScript implementation.",
       "Each case: policy, x402Version, origin (scheme://host[:port] of the request; step 0: an http origin whose host is not localhost, 127.0.0.1 or ::1 denies every entry with insecure-origin unless the policy sets allowHttp: true), signers (optional: the chain families the client has signers for, \"eip155\" and/or \"solana\"; absent means both; an entry the policy would allow or ask about on a family without a signer becomes deny / unsupported, step 1), accepts (the server's list, unchanged), state { spentToday: [{ network, asset, amount }] (per CAIP-2 network and asset, assets compared as in payTo; a pair not listed has spent \"0\"), paymentsLastMinute }, approval (\"absent\": no callback, \"approve\": the callback returns true, \"reject\": it returns false).",
-      "expected: entries (every entry's index, decision and reason in server order: the section 3.1 table, then the client check), approvalRequest (the read-only data the callback receives: scheme, network as CAIP-2, asset, amount in atomic units, payTo, origin; null when the callback is not called), outcome (\"pay\" or \"deny\") and, for pay, paid { index, decision, approvedBy } where approvedBy is \"policy\" for allow and \"human\" for an approved ask.",
+      "expected: entries (every entry's index, decision and reason in server order: the section 3.1 table, then the client check), approvalRequest (the read-only data the callback receives: scheme, network as CAIP-2, asset, amount in atomic units, payTo, origin; null when the callback is not called), outcome (\"pay\" or \"deny\") and, for pay, paid { index, decision, approvedBy, policyHash, rule }: index is the accepts entry paid; the others are the receipt's fields (section 4): approvedBy is \"policy\" for allow and \"human\" for an approved ask, policyHash is the hash of the case's policy (section 4.1) and rule is the limit rule of the decision the payment was made under (for an approved ask, the decision made again after approval), \"limits[i]\".",
       "On deny, the language's PaymentDenied error carries { index, reason } for every entry as listed (an unapproved ask keeps reason needs-approval; an implementation may add a free-text detail to unsupported) and nothing is signed.",
     ].join(" "),
     cases,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Policy hash (spec section 4.1)
+// ---------------------------------------------------------------------------
+
+// A reference RFC 8785 canonicalisation, independent of src/hash.ts: the
+// algorithm of the RFC's own reference implementation (JSON.stringify for
+// strings and numbers, member names sorted by UTF-16 code units), restricted to
+// the integers a policy can hold. Hashes come from node:crypto.
+function refCanonical(value) {
+  if (value === null || typeof value !== "object") {
+    if (typeof value === "number") assert.ok(Number.isSafeInteger(value), `not a safe integer: ${value}`);
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(refCanonical).join(",")}]`;
+  const names = Object.keys(value).sort();
+  return `{${names.map(n => `${JSON.stringify(n)}:${refCanonical(value[n])}`).join(",")}}`;
+}
+
+function refDropNulls(value) {
+  if (Array.isArray(value)) return value.map(refDropNulls);
+  if (value === null || typeof value !== "object") return value;
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== null).map(([k, v]) => [k, refDropNulls(v)]));
+}
+
+function refPolicyHash(doc) {
+  return `sha256:${createHash("sha256").update(refCanonical(refDropNulls(doc)), "utf8").digest("hex")}`;
+}
+
+function withPolicyHash(receipt, policy) {
+  const { rule, ...rest } = receipt;
+  return { ...rest, policyHash: refPolicyHash(policy), rule };
+}
+
+/** The policy of spec section 3, as printed there. */
+const SPEC_POLICY_TEXT = `{
+  "version": 1,
+  "networks": ["eip155:84532", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],
+  "schemes": ["exact"],
+  "payTo": null,
+  "limits": [
+    {
+      "network": "eip155:84532",
+      "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "maxPerRequest": "100000",
+      "maxPerDay": "1000000",
+      "askAbove": "50000"
+    }
+  ],
+  "maxPaymentsPerMinute": 30
+}`;
+
+const TWO_RULES = [
+  '{"network":"eip155:*","asset":"*","maxPerRequest":"1000"}',
+  '{"network":"solana:*","asset":"4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU","maxPerRequest":"200000","askAbove":"150000"}',
+];
+const twoRulePolicy = rules =>
+  `{"version":1,"networks":["eip155:84532","solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],"schemes":["exact"],` +
+  `"payTo":["0x1111111111111111111111111111111111111111","9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"],` +
+  `"limits":[${rules.join(",")}],"maxPaymentsPerMinute":120,"allowHttp":true}`;
+
+// Hand-written JSON texts. Escapes are spelled with U (a backslash and "u")
+// and B (a backslash) so that the texts below are exactly what a file holds.
+const U = "\\" + "u";
+const B = "\\";
+
+// Several cases spell the same policy differently and must hash the same; the
+// vectors' description lists which.
+const POLICY_HASH_POLICIES = [
+  ["the policy of section 3, as printed there", SPEC_POLICY_TEXT],
+  [
+    "the same policy: members in another order, no whitespace",
+    '{"maxPaymentsPerMinute":30,"limits":[{"askAbove":"50000","maxPerDay":"1000000","maxPerRequest":"100000","asset":"0x036CbD53842c5426634e7929541eC2318f3dCF7e","network":"eip155:84532"}],"payTo":null,"schemes":["exact"],"networks":["eip155:84532","solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],"version":1}',
+  ],
+  [
+    "the same policy without payTo (null means absent), with other whitespace",
+    '{\n\t"version" : 1 ,\r\n\t"networks" : [ "eip155:84532" , "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1" ] ,\n\t"schemes" : [ "exact" ] ,\n\t"limits" : [ { "network" : "eip155:84532" , "asset" : "0x036CbD53842c5426634e7929541eC2318f3dCF7e" , "maxPerRequest" : "100000" , "maxPerDay" : "1000000" , "askAbove" : "50000" } ] ,\n\t"maxPaymentsPerMinute" : 30\n}\n',
+  ],
+  [
+    "the same policy with escaped characters in names and values",
+    `{"${U}0076ersion":1,"networks":["eip155${U}003a84532","solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],"schemes":["${U}0065xact"],"payTo":null,"limits":[{"network":"eip155:84532","asset":"${U}0030x036CbD53842c5426634e7929541eC2318f3dCF7e","maxPerRequest":"100000","max${U}0050erDay":"1000000","askAbove":"50000"}],"maxPaymentsPerMinute":30}`,
+  ],
+  [
+    "one amount changed: a new hash",
+    SPEC_POLICY_TEXT.replace('"maxPerRequest": "100000"', '"maxPerRequest": "100001"'),
+  ],
+  ["two rules, payTo allowlist, allowHttp", twoRulePolicy(TWO_RULES)],
+  ["the same two rules in the other order: a new hash", twoRulePolicy([TWO_RULES[1], TWO_RULES[0]])],
+  [
+    "non-ASCII strings, escaped",
+    `{"version":1,"networks":["eip155:84532","test:r${U}00e9seau-${U}20ac"],"payTo":["Z${U}00fcrich-${U}d83d${U}de00"],"limits":[{"network":"eip155:84532","asset":"${U}00fcn${U}00efc${U}00f8d${U}00e9-${U}20ac-${U}d83d${U}de00","maxPerRequest":"1"}]}`,
+  ],
+  [
+    "the same non-ASCII strings, written as UTF-8",
+    '{"version":1,"networks":["eip155:84532","test:réseau-€"],"payTo":["Zürich-😀"],"limits":[{"network":"eip155:84532","asset":"ünïcødé-€-😀","maxPerRequest":"1"}]}',
+  ],
+  ["the smallest policy: no networks, no limits", '{"version":1,"networks":[],"limits":[]}'],
+];
+
+const POLICY_HASH_JCS = [
+  [
+    "RFC 8785 section 3.2.2 example: strings and literals",
+    `{"string": "${U}20ac$${U}000F${U}000aA'${U}0042${U}0022${U}005c${B}${B}${B}"${B}/", "literals": [null, true, false]}`,
+  ],
+  ["integers in any spelling", "[1, 1.0, 1e0, 1E+0, 10E-1, 100e-2, 0.1e1, -0, 0.0, -0.0, 1e2, 30, -30]"],
+  ["the largest safe integers", "[9007199254740991, -9007199254740991, 9007199254740991.0, 9.007199254740991e15]"],
+  [
+    "member names sorted by UTF-16 code units",
+    `{"${U}fb01": 1, "${U}d83d${U}de00": 2, "${U}20ac": 3, "a": 4, "A": 5, "10": 6, "2": 7, "1": 8, "": 9, "aa": 10, "a${U}0000": 11}`,
+  ],
+  [
+    "string escapes: only quote, backslash and U+0000 to U+001F",
+    `["${B}" ${B}${B} ${B}/ ${B}b ${B}f ${B}n ${B}r ${B}t", "${U}0000${U}0001${U}001f${U}0020${U}007f${U}0080", "${U}2028${U}2029", "${U}d83d${U}de00 ${U}00e9 é 😀"]`,
+  ],
+  ["nested arrays and empty containers", '[[], {}, [[[]]], [{"b": [1, [2, [3, []]]], "a": {"c": {}}}], "", true, false, null]'],
+  ["null members are kept by JCS itself (only the policy hash drops them)", '{"b": null, "a": [null, {"c": null}]}'],
+];
+
+const POLICY_HASH_REJECTS = [
+  ["a fraction", '{"maxPaymentsPerMinute": 1.5}'],
+  ["a small fraction", "[2.5e-1]"],
+  ["2^53 is past the safe integers", "[9007199254740992]"],
+  ["-2^53 is past the safe integers", "[-9007199254740992]"],
+  ["a number too large for a double", "[1e400]"],
+  ["NaN is not JSON", "[NaN]"],
+  ["a lone high surrogate", `["${U}d800"]`],
+  ["a lone low surrogate", `["a${U}dc00b"]`],
+];
+
+function policyHashVectors() {
+  const policies = POLICY_HASH_POLICIES.map(([name, json]) => {
+    const doc = JSON.parse(json);
+    const canonical = refCanonical(refDropNulls(doc));
+    const hash = refPolicyHash(doc);
+    assert.equal(policyHash(json), hash, name);
+    assert.equal(policyHash(doc), hash, name);
+    return { name, json, canonical, policyHash: hash };
+  });
+  const sameHash = (a, b) => assert.equal(policies[a].policyHash, policies[b].policyHash);
+  sameHash(0, 1);
+  sameHash(0, 2);
+  sameHash(0, 3);
+  sameHash(7, 8);
+  assert.equal(new Set(policies.map(p => p.policyHash)).size, policies.length - 4);
+  const jcs = POLICY_HASH_JCS.map(([name, json]) => {
+    const canonical = refCanonical(JSON.parse(json));
+    assert.equal(canonicalJson(JSON.parse(json)), canonical, name);
+    return { name, json, canonical };
+  });
+  const jcsRejects = POLICY_HASH_REJECTS.map(([name, json]) => {
+    assert.throws(() => canonicalJson(JSON.parse(json)), name);
+    return { name, json };
+  });
+  return {
+    version: 1,
+    description: [
+      "plug402 policy-hash vectors (spec/README.md section 4.1). Hand-written JSON texts in ts/scripts/gen-vectors.mjs; canonical forms and hashes from a reference RFC 8785 implementation in that script and node:crypto, checked against the TypeScript implementation.",
+      "policies: valid policy documents as JSON text (json), their canonical form with null members dropped (canonical) and policyHash = \"sha256:\" + lowercase hex SHA-256 of the UTF-8 bytes of canonical. Every language loads each json through its policy loader, from the text and from an already-parsed object, and gets policyHash. Cases 1 to 4 are one policy spelled four ways and share a hash, as do the two non-ASCII cases.",
+      "jcs: JSON texts and their RFC 8785 form (null members kept). Numbers are integers of magnitude at most 2^53 - 1 in any spelling; they are written as plain digits.",
+      "jcsRejects: JSON texts that must not canonicalise: the language's JSON parser refuses them, or the canonicalisation does (fractions, integers past 2^53 - 1, numbers that are not finite, lone surrogates).",
+    ].join(" "),
+    policies,
+    jcs,
+    jcsRejects,
   };
 }
 
@@ -724,6 +920,7 @@ const outputs = {
   "evm-exact.json": await evmVectors(),
   "svm-exact.json": await svmVectors(),
   "selection.json": await selectionVectors(),
+  "policy-hash.json": policyHashVectors(),
 };
 
 let stale = false;
@@ -743,7 +940,8 @@ for (const [file, data] of Object.entries(outputs)) {
     }
   } else {
     writeFileSync(path, text);
-    console.log(`wrote spec/vectors/${file} (${data.cases.length} cases)`);
+    const count = data.cases?.length ?? data.policies.length + data.jcs.length + data.jcsRejects.length;
+    console.log(`wrote spec/vectors/${file} (${count} cases)`);
   }
 }
 if (stale) process.exit(1);

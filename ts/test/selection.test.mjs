@@ -115,6 +115,9 @@ for (const c of vectors.cases) {
       assert.equal(receipts.length, 1);
       assert.equal(receipts[0].decision, c.expected.paid.decision);
       assert.equal(receipts[0].approvedBy, c.expected.paid.approvedBy);
+      assert.equal(receipts[0].policyHash, c.expected.paid.policyHash);
+      assert.equal(receipts[0].rule, c.expected.paid.rule);
+      assert.equal(pay.policyHash, c.expected.paid.policyHash);
       assert.equal(receipts[0].status, "settled");
     } else {
       await assert.rejects(pay(`${c.origin}/premium-data`), err => {
