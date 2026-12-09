@@ -1,6 +1,7 @@
 package io.github.samuelsramko.plug402
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -34,6 +35,7 @@ class PolicyVectorsTest {
                 val got = policy.decide(requirement, spendState)
                 assertEquals(expected["decision"]!!.jsonPrimitive.content, got.decision.code, "decision")
                 assertEquals(expected["reason"]!!.jsonPrimitive.content, got.reason.code, "reason")
+                assertEquals(expected["rule"]!!.jsonPrimitive.contentOrNull, got.ruleRef, "rule")
             }
         }
     }

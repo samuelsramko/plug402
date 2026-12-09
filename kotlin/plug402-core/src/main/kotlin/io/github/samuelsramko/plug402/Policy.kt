@@ -12,7 +12,12 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.math.BigInteger
@@ -67,8 +72,16 @@ public enum class Reason(public val code: String) {
     }
 }
 
-/** A policy decision with its reason code. */
-public data class PolicyDecision(val decision: Decision, val reason: Reason) {
+/**
+ * A policy decision with its reason code. [ruleIndex] is the index in [SpendPolicy.limits] of the
+ * limit rule steps 5 to 9 checked the payment against (the first rule matching its network and
+ * asset); null when the answer came before step 5. Receipts record it as [ruleRef].
+ */
+public data class PolicyDecision(val decision: Decision, val reason: Reason, val ruleIndex: Int? = null) {
+    /** [ruleIndex] as a receipt writes it: `limits[i]`, or null (spec 4). */
+    public val ruleRef: String?
+        get() = ruleIndex?.let { "limits[$it]" }
+
     public companion object {
         @JvmStatic
         public fun deny(reason: Reason): PolicyDecision = PolicyDecision(Decision.DENY, reason)
@@ -154,6 +167,45 @@ public class SpendPolicy(
     /** The first limit rule that covers [network] and [asset], in order. */
     public fun ruleFor(network: String, asset: String): LimitRule? = limits.firstOrNull { it.matches(network, asset) }
 
+    /** The index in [limits] of the first rule that covers [network] and [asset], or null. */
+    public fun ruleIndexFor(network: String, asset: String): Int? =
+        limits.indexOfFirst { it.matches(network, asset) }.takeIf { it >= 0 }
+
+    /** Set by [fromJson]: the hash of the document as loaded. */
+    private var loadedHash: String? = null
+
+    private val builtHash: String by lazy { CanonicalJson.documentHash(toDocument()) }
+
+    /**
+     * The policy hash every receipt records (spec 4.1): `"sha256:"` and the hex SHA-256 of the
+     * RFC 8785 form of the policy document, `null` members dropped. For a policy read with
+     * [fromJson] or [fromFile] it is the hash of that document, computed once when it is loaded; a
+     * policy built in code is hashed as the document [toDocument] writes for it.
+     */
+    public val policyHash: String
+        get() = loadedHash ?: builtHash
+
+    /** The JSON document of this policy (`spec/policy.schema.json`), as a policy built in code is hashed. */
+    public fun toDocument(): JsonObject = buildJsonObject {
+        put("version", 1)
+        putJsonArray("networks") { networks.forEach { add(it) } }
+        putJsonArray("schemes") { schemes.forEach { add(it) } }
+        payTo?.let { list -> putJsonArray("payTo") { list.forEach { add(it) } } }
+        putJsonArray("limits") {
+            limits.forEach { rule ->
+                addJsonObject {
+                    put("network", rule.network)
+                    put("asset", rule.asset)
+                    put("maxPerRequest", rule.maxPerRequest.toString())
+                    rule.maxPerDay?.let { put("maxPerDay", it.toString()) }
+                    rule.askAbove?.let { put("askAbove", it.toString()) }
+                }
+            }
+        }
+        maxPaymentsPerMinute?.let { put("maxPaymentsPerMinute", it) }
+        put("allowHttp", allowHttp)
+    }
+
     /** Decides one payment option given the current [state] (spec 3.1; the first matching step wins). */
     public fun decide(requirement: PaymentRequirements, state: SpendState): PolicyDecision {
         val scheme = requirement.scheme
@@ -176,23 +228,24 @@ public class SpendPolicy(
             return PolicyDecision.deny(Reason.PAYTO_NOT_ALLOWED)
         }
         // 4. a limit rule must cover the payment
-        val rule = ruleFor(network, asset) ?: return PolicyDecision.deny(Reason.NO_LIMIT)
+        val index = ruleIndexFor(network, asset) ?: return PolicyDecision.deny(Reason.NO_LIMIT)
+        val rule = limits[index]
         // 5. per request
-        if (amount > rule.maxPerRequest) return PolicyDecision.deny(Reason.OVER_PER_REQUEST)
+        if (amount > rule.maxPerRequest) return PolicyDecision(Decision.DENY, Reason.OVER_PER_REQUEST, index)
         // 6. per day
         if (rule.maxPerDay != null && state.spentToday + amount > rule.maxPerDay) {
-            return PolicyDecision.deny(Reason.OVER_DAILY)
+            return PolicyDecision(Decision.DENY, Reason.OVER_DAILY, index)
         }
         // 7. rate
         if (maxPaymentsPerMinute != null && state.paymentsLastMinute >= maxPaymentsPerMinute) {
-            return PolicyDecision.deny(Reason.RATE_LIMITED)
+            return PolicyDecision(Decision.DENY, Reason.RATE_LIMITED, index)
         }
         // 8. human approval above a threshold
         if (rule.askAbove != null && amount > rule.askAbove) {
-            return PolicyDecision(Decision.ASK, Reason.NEEDS_APPROVAL)
+            return PolicyDecision(Decision.ASK, Reason.NEEDS_APPROVAL, index)
         }
         // 9.
-        return PolicyDecision(Decision.ALLOW, Reason.WITHIN_POLICY)
+        return PolicyDecision(Decision.ALLOW, Reason.WITHIN_POLICY, index)
     }
 
     /** Every recipient is in the allowlist: `payTo` and each `extra.splits[].payTo` (fail closed on a malformed split). */
@@ -271,10 +324,15 @@ public class SpendPolicy(
                 is JsonPrimitive -> if (h.isString) null else h.booleanOrNull
                 else -> null
             } ?: throw InvalidPolicyException("allowHttp must be a boolean")
+            val hash = try {
+                CanonicalJson.documentHash(obj)
+            } catch (e: IllegalArgumentException) {
+                throw InvalidPolicyException("the policy cannot be hashed: ${e.message}", e)
+            }
             return SpendPolicy(
                 networks = networks, limits = limits, schemes = schemes, payTo = payTo,
                 maxPaymentsPerMinute = rate, allowHttp = allowHttp,
-            )
+            ).also { it.loadedHash = hash }
         }
 
         /** Reads a policy file (UTF-8 JSON). */

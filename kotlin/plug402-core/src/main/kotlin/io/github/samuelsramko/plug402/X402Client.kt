@@ -40,6 +40,9 @@ public class PreparedPayment internal constructor(
  */
 public class X402Client private constructor(builder: Builder) {
     public val policy: SpendPolicy = builder.policy
+
+    /** The policy hash every receipt records (spec 4.1), computed once when the client is built. */
+    public val policyHash: String = policy.policyHash
     public val ledger: Ledger = builder.ledger
     private val evmSigner: EvmTypedDataSigner? = builder.evmSigner
     private val solanaSigner: SolanaSigner? = builder.solanaSigner
@@ -81,7 +84,7 @@ public class X402Client private constructor(builder: Builder) {
             decisions = decideAll(requestUrl, requirements, ledger.receipts(), now)
             decisions.firstOrNull { it.decision == Decision.ALLOW }?.let { allow ->
                 chosen = allow
-                receipt = newReceipt(requirements[allow.index], origin, Decision.ALLOW, ApprovedBy.POLICY, now)
+                receipt = newReceipt(requirements[allow.index], origin, Decision.ALLOW, ApprovedBy.POLICY, now, allow.ruleIndex)
                     .also { ledger.record(it) }
             }
         }
@@ -110,7 +113,8 @@ public class X402Client private constructor(builder: Builder) {
                     throw PaymentDenied(decisions.map { if (it.index == ask.index) again else it }, approvalRequested = true)
                 }
                 chosen = ask
-                receipt = newReceipt(r, origin, Decision.ASK, ApprovedBy.HUMAN, now).also { ledger.record(it) }
+                // The receipt records the rule of this second decision (spec 3.2 step 3).
+                receipt = newReceipt(r, origin, Decision.ASK, ApprovedBy.HUMAN, now, again.ruleIndex).also { ledger.record(it) }
             }
         }
         val index = chosen!!.index
@@ -178,7 +182,7 @@ public class X402Client private constructor(builder: Builder) {
         if (decision.decision != Decision.DENY) {
             unsupportedReason(r)?.let { return EntryDecision(index, Decision.DENY, Reason.UNSUPPORTED, it) }
         }
-        return EntryDecision(index, decision.decision, decision.reason)
+        return EntryDecision(index, decision.decision, decision.reason, ruleIndex = decision.ruleIndex)
     }
 
     /** Why this client cannot pay [r] (transfer method, payment flow, signer, scheme fields), or null. */
@@ -220,7 +224,14 @@ public class X402Client private constructor(builder: Builder) {
         }
     }
 
-    private fun newReceipt(r: PaymentRequirements, origin: String, decision: Decision, approvedBy: ApprovedBy, now: Instant): Receipt =
+    private fun newReceipt(
+        r: PaymentRequirements,
+        origin: String,
+        decision: Decision,
+        approvedBy: ApprovedBy,
+        now: Instant,
+        ruleIndex: Int?,
+    ): Receipt =
         Receipt(
             id = Hex.encode(randomBytes(16)),
             ts = Receipt.formatTs(now),
@@ -235,6 +246,8 @@ public class X402Client private constructor(builder: Builder) {
             approvedBy = approvedBy,
             status = ReceiptStatus.PENDING,
             transaction = null,
+            policyHash = policyHash,
+            rule = ruleIndex?.let { "limits[$it]" } ?: error("an allow or ask decision always has a limit rule"),
         )
 
     private fun randomBytes(n: Int): ByteArray = ByteArray(n).also { random.nextBytes(it) }
