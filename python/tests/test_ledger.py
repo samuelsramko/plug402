@@ -132,6 +132,23 @@ def test_jsonl_receipt_shape(tmp_path) -> None:
     assert doc["ts"] == "2026-11-30T12:00:00.000Z"
 
 
+def test_policy_hash_and_rule_round_trip_and_0_1_receipts_still_load(tmp_path) -> None:
+    path = tmp_path / "receipts.jsonl"
+    old = receipt(NOW, "100")  # as plug402 0.1 wrote it: neither field
+    path.write_text(json.dumps(old.to_dict(), separators=(",", ":")) + "\n")
+    assert "policyHash" not in old.to_dict() and "rule" not in old.to_dict()
+    led = JsonlLedger(path)
+    new = receipt(NOW, "5", policy_hash="sha256:" + "ab" * 32, rule="limits[1]")
+    led.put(new)
+    doc = json.loads(path.read_text().splitlines()[-1])
+    assert list(doc)[-2:] == ["policyHash", "rule"]
+    assert (doc["policyHash"], doc["rule"]) == (new.policy_hash, "limits[1]")
+    reopened = JsonlLedger(path).receipts()
+    assert [(r.policy_hash, r.rule) for r in reopened] == [(None, None), (new.policy_hash, "limits[1]")]
+    assert reopened[1].with_status("settled").rule == "limits[1]"
+    assert JsonlLedger(path).state(NET, USDC, NOW).spent_today == 105
+
+
 def test_jsonl_file_is_private(tmp_path) -> None:
     path = tmp_path / "receipts.jsonl"
     JsonlLedger(path).put(receipt(NOW))

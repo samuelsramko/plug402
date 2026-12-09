@@ -21,6 +21,7 @@ from .policy import (
     Policy,
     PolicyError,
     State,
+    canonical_json,
     choose,
     evaluate,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "Receipt",
     "State",
     "__version__",
+    "canonical_json",
     "choose",
     "evaluate",
     "origin_of",

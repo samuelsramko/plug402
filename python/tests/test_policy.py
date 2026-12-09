@@ -20,7 +20,10 @@ def test_policy_vector(case: dict) -> None:
     policy = Policy.from_dict(case["policy"])
     state = State.from_dict(case["state"])
     d = policy.decide(case["requirement"], state, case.get("x402Version", 2))
-    assert (d.decision, d.reason) == (case["expected"]["decision"], case["expected"]["reason"])
+    expected = case["expected"]
+    assert (d.decision, d.reason, d.rule_ref) == (expected["decision"], expected["reason"], expected["rule"])
+    if d.rule_index is not None:
+        assert d.rule is policy.limits[d.rule_index]
 
 
 def test_policy_vectors_present() -> None:
@@ -75,6 +78,7 @@ _BASE = {"version": 1, "networks": ["eip155:84532"], "limits": []}
         {"limits": [{"network": "eip155:1", "asset": "", "maxPerRequest": "1"}]},
         {"limits": [{"network": "eip155:1", "asset": "*", "maxPerRequest": "1", "foo": 1}]},
         {"maxPaymentsPerMinute": 0},
+        {"maxPaymentsPerMinute": 2**53},
         {"maxPaymentsPerMinute": "3"},
         {"maxPaymentsPerMinute": True},
         {"allowHttp": "true"},

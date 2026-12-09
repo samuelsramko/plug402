@@ -84,7 +84,14 @@ def new_receipt_id() -> str:
 
 @dataclass(frozen=True)
 class Receipt:
-    """One payment, as stored by a ledger (spec section 4)."""
+    """One payment, as stored by a ledger (spec section 4).
+
+    ``policy_hash`` (``"sha256:"`` and 64 hex digits, spec 4.1) and ``rule``
+    (``limits[i]``) say which policy and which of its limit rules let the
+    payment through; for an ``ask`` the rule of the decision made again after
+    the human approved. Every receipt plug402 writes has both; receipts
+    written by plug402 0.1 have neither (``None``).
+    """
 
     id: str
     ts: str
@@ -100,10 +107,16 @@ class Receipt:
     status: Status = "pending"
     transaction: str | None = None
     v: int = 1
+    policy_hash: str | None = None
+    rule: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        """The receipt in the spec's JSON shape (camelCase keys)."""
-        return {
+        """The receipt in the spec's JSON shape (camelCase keys).
+
+        ``policyHash`` and ``rule`` are left out when they are ``None`` (a
+        receipt written by plug402 0.1).
+        """
+        doc: dict[str, Any] = {
             "v": self.v,
             "id": self.id,
             "ts": self.ts,
@@ -119,6 +132,11 @@ class Receipt:
             "status": self.status,
             "transaction": self.transaction,
         }
+        if self.policy_hash is not None:
+            doc["policyHash"] = self.policy_hash
+        if self.rule is not None:
+            doc["rule"] = self.rule
+        return doc
 
     @classmethod
     def from_dict(cls, doc: dict[str, Any]) -> Receipt:
@@ -138,6 +156,8 @@ class Receipt:
             approved_by=doc["approvedBy"],
             status=doc["status"],
             transaction=doc.get("transaction"),
+            policy_hash=_optional_str(doc.get("policyHash")),
+            rule=_optional_str(doc.get("rule")),
         )
 
     def with_status(self, status: Status, transaction: str | None = None) -> Receipt:
@@ -152,6 +172,10 @@ class Receipt:
     def time(self) -> datetime:
         """``ts`` as an aware UTC datetime."""
         return parse_ts(self.ts)
+
+
+def _optional_str(value: object) -> str | None:
+    return value if isinstance(value, str) else None
 
 
 @runtime_checkable

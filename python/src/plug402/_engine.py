@@ -419,6 +419,9 @@ class Engine:
             decision="ask" if human else "allow",
             approved_by="human" if human else "policy",
             status="pending",
+            policy_hash=self.policy.policy_hash,
+            # For an ask, ``decision`` is the one made again after approval (spec 3.2 step 3).
+            rule=decision.rule_ref,
         )
         self.ledger.put(receipt)
         return receipt

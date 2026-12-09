@@ -86,6 +86,8 @@ def test_pays_and_settles_sync(version: int, family: str) -> None:
     assert rec.network == ("eip155:84532" if family == "evm" else "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1")
     assert (rec.amount, rec.scheme, rec.x402_version) == ("10000", "exact", version)
     assert (rec.decision, rec.approved_by) == ("allow", "policy")
+    assert rec.policy_hash == auth.engine.policy.policy_hash
+    assert rec.rule == ("limits[0]" if family == "evm" else "limits[1]")
 
 
 @pytest.mark.parametrize("version,family", CASES)
@@ -328,6 +330,73 @@ def test_ask_calls_the_approval_callback_and_records_human() -> None:
     ]
     rec = only_receipt(auth)
     assert (rec.decision, rec.approved_by, rec.status) == ("ask", "human", "settled")
+    assert (rec.policy_hash, rec.rule) == (auth.engine.policy.policy_hash, "limits[0]")
+
+
+def _second_rule_asks() -> dict:
+    """A wildcard rule that never covers Solana, then the Solana rule with askAbove."""
+    return {
+        **POLICY,
+        "limits": [
+            {"network": "eip155:*", "asset": "*", "maxPerRequest": "100000"},
+            {
+                "network": "solana:*",
+                "asset": "*",
+                "maxPerRequest": "200000",
+                "maxPerDay": "300000",
+                "askAbove": "150000",
+            },
+        ],
+    }
+
+
+def _land_concurrent_payment(auth: X402Auth, amount: str) -> None:
+    req = svm_req()
+    auth.ledger.put(
+        Receipt(
+            id="concurrent",
+            ts=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+            origin="https://other.example",
+            network=req["network"],
+            asset=req["asset"],
+            amount=amount,
+            pay_to=req["payTo"],
+            scheme="exact",
+            x402_version=2,
+            decision="allow",
+            approved_by="policy",
+            status="pending",
+        )
+    )
+
+
+def test_ask_receipt_records_the_rule_of_the_decision_made_after_approval() -> None:
+    auth: X402Auth
+
+    def approve(req: ApprovalRequest) -> bool:
+        _land_concurrent_payment(auth, "100000")  # while the human decides; still within the limits
+        return True
+
+    auth = X402Auth(SVM_KEYPAIR, _second_rule_asks(), approve=approve)
+    assert get(auth, MockX402Server([svm_req("160000")])).status_code == 200
+    (rec,) = [r for r in auth.ledger.receipts() if r.id != "concurrent"]
+    assert (rec.decision, rec.approved_by, rec.status) == ("ask", "human", "settled")
+    assert rec.rule == "limits[1]"
+    assert rec.policy_hash == auth.engine.policy.policy_hash
+
+
+def test_ask_is_refused_when_the_decision_after_approval_is_over_the_limit() -> None:
+    auth: X402Auth
+
+    def approve(req: ApprovalRequest) -> bool:
+        _land_concurrent_payment(auth, "200000")  # 200000 + 160000 > maxPerDay 300000
+        return True
+
+    auth = X402Auth(SVM_KEYPAIR, _second_rule_asks(), approve=approve)
+    with pytest.raises(PaymentDenied) as exc:
+        get(auth, MockX402Server([svm_req("160000")]))
+    assert exc.value.reasons == ["over-daily"]
+    assert [r.id for r in auth.ledger.receipts()] == ["concurrent"]
 
 
 def test_ask_rejected_or_without_callback_refuses() -> None:
