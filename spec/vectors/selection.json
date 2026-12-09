@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "plug402 selection vectors: choosing among `accepts` (spec/README.md section 3.2). Hand-written in ts/scripts/gen-vectors.mjs and checked against the TypeScript implementation. Each case: policy, x402Version, origin (scheme://host[:port] of the request; step 0: an http origin whose host is not localhost, 127.0.0.1 or ::1 denies every entry with insecure-origin unless the policy sets allowHttp: true), signers (optional: the chain families the client has signers for, \"eip155\" and/or \"solana\"; absent means both; an entry the policy would allow or ask about on a family without a signer becomes deny / unsupported, step 1), accepts (the server's list, unchanged), state { spentToday: [{ network, asset, amount }] (per CAIP-2 network and asset, assets compared as in payTo; a pair not listed has spent \"0\"), paymentsLastMinute }, approval (\"absent\": no callback, \"approve\": the callback returns true, \"reject\": it returns false). expected: entries (every entry's index, decision and reason in server order: the section 3.1 table, then the client check), approvalRequest (the read-only data the callback receives: scheme, network as CAIP-2, asset, amount in atomic units, payTo, origin; null when the callback is not called), outcome (\"pay\" or \"deny\") and, for pay, paid { index, decision, approvedBy } where approvedBy is \"policy\" for allow and \"human\" for an approved ask. On deny, the language's PaymentDenied error carries { index, reason } for every entry as listed (an unapproved ask keeps reason needs-approval; an implementation may add a free-text detail to unsupported) and nothing is signed.",
+  "description": "plug402 selection vectors: choosing among `accepts` (spec/README.md section 3.2). Hand-written in ts/scripts/gen-vectors.mjs and checked against the TypeScript implementation. Each case: policy, x402Version, origin (scheme://host[:port] of the request; step 0: an http origin whose host is not localhost, 127.0.0.1 or ::1 denies every entry with insecure-origin unless the policy sets allowHttp: true), signers (optional: the chain families the client has signers for, \"eip155\" and/or \"solana\"; absent means both; an entry the policy would allow or ask about on a family without a signer becomes deny / unsupported, step 1), accepts (the server's list, unchanged), state { spentToday: [{ network, asset, amount }] (per CAIP-2 network and asset, assets compared as in payTo; a pair not listed has spent \"0\"), paymentsLastMinute }, approval (\"absent\": no callback, \"approve\": the callback returns true, \"reject\": it returns false). expected: entries (every entry's index, decision and reason in server order: the section 3.1 table, then the client check), approvalRequest (the read-only data the callback receives: scheme, network as CAIP-2, asset, amount in atomic units, payTo, origin; null when the callback is not called), outcome (\"pay\" or \"deny\") and, for pay, paid { index, decision, approvedBy, policyHash, rule }: index is the accepts entry paid; the others are the receipt's fields (section 4): approvedBy is \"policy\" for allow and \"human\" for an approved ask, policyHash is the hash of the case's policy (section 4.1) and rule is the limit rule of the decision the payment was made under (for an approved ask, the decision made again after approval), \"limits[i]\". On deny, the language's PaymentDenied error carries { index, reason } for every entry as listed (an unapproved ask keeps reason needs-approval; an implementation may add a free-text detail to unsupported) and nothing is signed.",
   "cases": [
     {
       "name": "single entry within policy",
@@ -66,7 +66,9 @@
         "paid": {
           "index": 0,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[0]"
         }
       }
     },
@@ -150,7 +152,9 @@
         "paid": {
           "index": 0,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[1]"
         }
       }
     },
@@ -234,7 +238,9 @@
         "paid": {
           "index": 1,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[1]"
         }
       }
     },
@@ -318,7 +324,9 @@
         "paid": {
           "index": 1,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[1]"
         }
       }
     },
@@ -393,7 +401,9 @@
         "paid": {
           "index": 0,
           "decision": "ask",
-          "approvedBy": "human"
+          "approvedBy": "human",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[0]"
         }
       }
     },
@@ -634,7 +644,9 @@
         "paid": {
           "index": 1,
           "decision": "ask",
-          "approvedBy": "human"
+          "approvedBy": "human",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[0]"
         }
       }
     },
@@ -725,7 +737,9 @@
         "paid": {
           "index": 0,
           "decision": "ask",
-          "approvedBy": "human"
+          "approvedBy": "human",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[0]"
         }
       }
     },
@@ -985,7 +999,9 @@
         "paid": {
           "index": 1,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[1]"
         }
       }
     },
@@ -1150,7 +1166,9 @@
         "paid": {
           "index": 1,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:043db0d7471480e9128f311718ee4b51d93f066a77ce27353e2d67b95fcbd7b9",
+          "rule": "limits[1]"
         }
       }
     },
@@ -1241,7 +1259,9 @@
         "paid": {
           "index": 1,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[0]"
         }
       }
     },
@@ -1319,7 +1339,9 @@
         "paid": {
           "index": 0,
           "decision": "ask",
-          "approvedBy": "human"
+          "approvedBy": "human",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[0]"
         }
       }
     },
@@ -1466,7 +1488,9 @@
         "paid": {
           "index": 0,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[0]"
         }
       }
     },
@@ -1533,7 +1557,9 @@
         "paid": {
           "index": 0,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[1]"
         }
       }
     },
@@ -1602,7 +1628,9 @@
         "paid": {
           "index": 0,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:17c798ca82ad8b09f04195bb399f98276423bdf719077d719b6be94745c375bb",
+          "rule": "limits[0]"
         }
       }
     },
@@ -1689,7 +1717,9 @@
         "paid": {
           "index": 1,
           "decision": "allow",
-          "approvedBy": "policy"
+          "approvedBy": "policy",
+          "policyHash": "sha256:308c209063c0b60f56c5e2aaeca9be5dba9316e525b248aa701a97ca97a33869",
+          "rule": "limits[0]"
         }
       }
     },

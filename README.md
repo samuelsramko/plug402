@@ -24,7 +24,7 @@ Each registry has its own release workflow and tag; see [RELEASING.md](RELEASING
 | Rust | alloy, solana-sdk | reqwest (reqwest-middleware) |
 | Kotlin / JVM / Android | web3j, sol4k | OkHttp (and Retrofit), Ktor |
 
-Every add-on enforces the same **spend policy** — maximum per request, daily budget, allowed networks, assets and recipients, a rate limit, and an optional human approval above a threshold — and writes a **receipt** for every payment: what was paid, to whom, and who approved it (the policy or a human). The x402 spec leaves client-side budgets out on purpose; plug402 puts them in.
+Every add-on enforces the same **spend policy** — maximum per request, daily budget, allowed networks, assets and recipients, a rate limit, and an optional human approval above a threshold — and writes a **receipt** for every payment: what was paid, to whom, who approved it (the policy or a human), and which policy version and which of its rules let it through (`policyHash`, `rule`), so any payment can be replayed to the rule that allowed it. The x402 spec leaves client-side budgets out on purpose; plug402 puts them in.
 
 ## Layout
 
