@@ -12,7 +12,8 @@ when a change is specific to one.
   receipt now carries:
   - `policyHash`: `"sha256:"` and the lowercase hex SHA-256 of the policy document's RFC 8785
     (JCS) canonical JSON, with `null` members dropped. It is computed once, when the policy is
-    loaded, and is byte-identical in all four languages.
+    loaded, and the same document gives the same hash in all four languages. A policy built in
+    code is hashed as its minimal document (defaults and unset members left out; spec §4.1).
   - `rule`: the limit rule that decided, `"limits[i]"` (zero-based index in the policy's
     `limits`). For `ask` it is the rule of the decision made again after the human approved.
 
@@ -40,7 +41,12 @@ when a change is specific to one.
 
 - `spec/policy.schema.json`: `maxPaymentsPerMinute` has a maximum of 2^53 − 1
   (9007199254740991), so every number in a valid policy is an integer that hashes the same in every
-  language. A policy above it is now refused when it is loaded (Kotlin already capped it lower).
+  language. A policy above it is now refused when it is loaded. (Kotlin already capped it at
+  2^31 − 1, which its error message now says.)
+- A policy with a string that is not well-formed Unicode (a lone surrogate, as a `\ud800`
+  escape can produce) is now refused: RFC 8785 cannot canonicalise it. Python and Kotlin refuse it
+  when loading; TypeScript in `wrapFetch` and `policyHash` (`parsePolicy` alone still accepts it).
+  Rust's JSON parser already refused it.
 - Rust: new dependency `sha2` (0.10, no default features), and `serde_json`'s `float_roundtrip`
   feature, so that JSON floats are read correctly rounded, as RFC 8785 assumes.
 

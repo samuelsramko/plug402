@@ -234,8 +234,8 @@ class Policy:
 
     :attr:`policy_hash` is computed once, here: ``"sha256:"`` and the hex
     SHA-256 of the RFC 8785 form of the document as loaded, ``null`` members
-    dropped (spec 4.1). A policy built in code is hashed as the document it
-    describes. Every receipt records it.
+    dropped (spec 4.1). A policy built in code is hashed as its minimal
+    document (defaults left out). Every receipt records it.
     """
 
     networks: tuple[str, ...]
@@ -265,7 +265,11 @@ class Policy:
         object.__setattr__(self, "policy_hash", digest)
 
     def _document(self) -> dict[str, Any]:
-        """The JSON document of a policy built in code (no ``raw`` document)."""
+        """The minimal JSON document of a policy built in code (spec 4.1, step 1).
+
+        Members at their default (``schemes`` of ``["exact"]``, ``payTo`` of ``None``,
+        ``allowHttp`` false) and unset optional members are left out.
+        """
         limits = []
         for rule in self.limits:
             doc: dict[str, Any] = {
@@ -278,16 +282,15 @@ class Policy:
             if rule.ask_above is not None:
                 doc["askAbove"] = str(rule.ask_above)
             limits.append(doc)
-        out: dict[str, Any] = {
-            "version": 1,
-            "networks": list(self.networks),
-            "schemes": list(self.schemes),
-            "payTo": None if self.pay_to is None else list(self.pay_to),
-            "limits": limits,
-            "allowHttp": self.allow_http,
-        }
+        out: dict[str, Any] = {"version": 1, "networks": list(self.networks), "limits": limits}
+        if tuple(self.schemes) != ("exact",):
+            out["schemes"] = list(self.schemes)
+        if self.pay_to is not None:
+            out["payTo"] = list(self.pay_to)
         if self.max_payments_per_minute is not None:
             out["maxPaymentsPerMinute"] = self.max_payments_per_minute
+        if self.allow_http:
+            out["allowHttp"] = True
         return out
 
     # -- loading ---------------------------------------------------------------

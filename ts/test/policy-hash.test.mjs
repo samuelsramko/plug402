@@ -58,6 +58,18 @@ test("sha256Hex matches node:crypto (FIPS 180-4 examples and random lengths acro
   assert.equal(sha256Hex(large), createHash("sha256").update(large).digest("hex"));
 });
 
+test("a policy built in code with the section 3 values hashes as its minimal document", () => {
+  const built = {
+    version: 1,
+    networks: ["eip155:84532", "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],
+    limits: [
+      { network: "eip155:84532", asset: "0x036CbD53842c5426634e7929541eC2318f3dCF7e", maxPerRequest: "100000", maxPerDay: "1000000", askAbove: "50000" },
+    ],
+    maxPaymentsPerMinute: 30,
+  };
+  assert.equal(policyHash(built), vectors.policies.at(-1).policyHash);
+});
+
 test("policyHash validates first, and refuses what it cannot canonicalise", () => {
   const base = JSON.parse(vectors.policies[0].json);
   assert.throws(() => policyHash({ ...base, version: 2 }), PolicyError);

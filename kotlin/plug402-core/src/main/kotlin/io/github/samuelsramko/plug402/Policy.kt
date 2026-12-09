@@ -180,16 +180,20 @@ public class SpendPolicy(
      * The policy hash every receipt records (spec 4.1): `"sha256:"` and the hex SHA-256 of the
      * RFC 8785 form of the policy document, `null` members dropped. For a policy read with
      * [fromJson] or [fromFile] it is the hash of that document, computed once when it is loaded; a
-     * policy built in code is hashed as the document [toDocument] writes for it.
+     * policy built in code is hashed as its minimal document, [toDocument].
      */
     public val policyHash: String
         get() = loadedHash ?: builtHash
 
-    /** The JSON document of this policy (`spec/policy.schema.json`), as a policy built in code is hashed. */
+    /**
+     * The minimal JSON document of this policy (`spec/policy.schema.json`), as a policy built in
+     * code is hashed (spec 4.1 step 1): members at their default (`schemes` of `["exact"]`, `payTo`
+     * null, `allowHttp` false) and unset optional members are left out.
+     */
     public fun toDocument(): JsonObject = buildJsonObject {
         put("version", 1)
         putJsonArray("networks") { networks.forEach { add(it) } }
-        putJsonArray("schemes") { schemes.forEach { add(it) } }
+        if (schemes != listOf("exact")) putJsonArray("schemes") { schemes.forEach { add(it) } }
         payTo?.let { list -> putJsonArray("payTo") { list.forEach { add(it) } } }
         putJsonArray("limits") {
             limits.forEach { rule ->
@@ -203,7 +207,7 @@ public class SpendPolicy(
             }
         }
         maxPaymentsPerMinute?.let { put("maxPaymentsPerMinute", it) }
-        put("allowHttp", allowHttp)
+        if (allowHttp) put("allowHttp", true)
     }
 
     /** Decides one payment option given the current [state] (spec 3.1; the first matching step wins). */
@@ -314,7 +318,10 @@ public class SpendPolicy(
                 null -> null
                 is JsonPrimitive -> {
                     val n = if (r.isString) null else r.longOrNull
-                    if (n == null || n < 1 || n > Int.MAX_VALUE) throw InvalidPolicyException("maxPaymentsPerMinute must be an integer >= 1")
+                    if (n == null || n < 1 || n > Int.MAX_VALUE) {
+                        // The schema allows up to 2^53 - 1; this implementation stores an Int.
+                        throw InvalidPolicyException("maxPaymentsPerMinute must be an integer from 1 to ${Int.MAX_VALUE} in plug402 for the JVM")
+                    }
                     n.toInt()
                 }
                 else -> throw InvalidPolicyException("maxPaymentsPerMinute must be an integer >= 1")

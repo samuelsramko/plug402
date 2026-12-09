@@ -82,12 +82,9 @@ class PolicyHashTest {
         val document = built.toDocument()
         assertEquals(document, SpendPolicy.fromJson(document).toDocument())
         assertEquals(SpendPolicy.fromJson(document).policyHash, built.policyHash)
-        // The built document spells out the defaults (schemes, allowHttp), so it is a different document.
+        // Built in code: the minimal document (the section 3 one spells out schemes: ["exact"]).
+        assertEquals(cases("policies").last()["policyHash"]!!.jsonPrimitive.content, built.policyHash)
         assertNotEquals(loaded.policyHash, built.policyHash)
-        val withDefaults = JsonObject(
-            Json.parseToJsonElement(section3["json"]!!.jsonPrimitive.content).jsonObject + ("allowHttp" to Json.parseToJsonElement("false")),
-        )
-        assertEquals(SpendPolicy.fromJson(withDefaults).policyHash, built.policyHash)
     }
 
     @Test

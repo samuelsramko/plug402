@@ -59,9 +59,8 @@ def test_a_policy_built_in_code_is_hashed_as_its_document() -> None:
         schemes=("exact",),
         max_payments_per_minute=30,
     )
-    # The built policy writes allowHttp: false, which the section 3 document leaves out.
-    doc = {**json.loads(_VECTORS["policies"][0]["json"]), "allowHttp": False}
-    assert built.policy_hash == Policy.from_dict(doc).policy_hash
+    # Built in code: the minimal document (the section 3 one spells out schemes: ["exact"]).
+    assert built.policy_hash == _VECTORS["policies"][-1]["policyHash"]
     assert built.policy_hash != loaded.policy_hash
     assert built == loaded  # equality ignores the document and its hash
 

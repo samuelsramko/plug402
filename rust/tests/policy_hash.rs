@@ -97,8 +97,19 @@ fn a_policy_built_in_code_is_hashed_as_it_serialises() {
         allow_http: None,
     };
     assert_eq!(built, loaded);
+    // schemes given explicitly, as in the section 3 document: its hash.
     assert_eq!(
         built.policy_hash().unwrap(),
         doc["policies"][0]["policyHash"].as_str().unwrap()
+    );
+    // schemes left out: the minimal document, as the other languages hash a policy built in code.
+    let minimal = Policy {
+        schemes: None,
+        ..built
+    };
+    let last = doc["policies"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        minimal.policy_hash().unwrap(),
+        last["policyHash"].as_str().unwrap()
     );
 }

@@ -844,6 +844,10 @@ const POLICY_HASH_POLICIES = [
     '{"version":1,"networks":["eip155:84532","test:réseau-€"],"payTo":["Zürich-😀"],"limits":[{"network":"eip155:84532","asset":"ünïcødé-€-😀","maxPerRequest":"1"}]}',
   ],
   ["the smallest policy: no networks, no limits", '{"version":1,"networks":[],"limits":[]}'],
+  [
+    "the section 3 policy built in code: its minimal document (defaults left out)",
+    '{"version":1,"networks":["eip155:84532","solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"],"limits":[{"network":"eip155:84532","asset":"0x036CbD53842c5426634e7929541eC2318f3dCF7e","maxPerRequest":"100000","maxPerDay":"1000000","askAbove":"50000"}],"maxPaymentsPerMinute":30}',
+  ],
 ];
 
 const POLICY_HASH_JCS = [
@@ -904,7 +908,7 @@ function policyHashVectors() {
     version: 1,
     description: [
       "plug402 policy-hash vectors (spec/README.md section 4.1). Hand-written JSON texts in ts/scripts/gen-vectors.mjs; canonical forms and hashes from a reference RFC 8785 implementation in that script and node:crypto, checked against the TypeScript implementation.",
-      "policies: valid policy documents as JSON text (json), their canonical form with null members dropped (canonical) and policyHash = \"sha256:\" + lowercase hex SHA-256 of the UTF-8 bytes of canonical. Every language loads each json through its policy loader, from the text and from an already-parsed object, and gets policyHash. Cases 1 to 4 are one policy spelled four ways and share a hash, as do the two non-ASCII cases.",
+      "policies: valid policy documents as JSON text (json), their canonical form with null members dropped (canonical) and policyHash = \"sha256:\" + lowercase hex SHA-256 of the UTF-8 bytes of canonical. Every language loads each json through its policy loader, from the text and from an already-parsed object, and gets policyHash. Cases 1 to 4 are one policy spelled four ways and share a hash, as do the two non-ASCII cases. The last case is the minimal document of the section 3 policy: a policy built in code with the same values (schemes and allowHttp left at their defaults) must hash to it (section 4.1, step 1).",
       "jcs: JSON texts and their RFC 8785 form (null members kept). Numbers are integers of magnitude at most 2^53 - 1 in any spelling; they are written as plain digits.",
       "jcsRejects: JSON texts that must not canonicalise: the language's JSON parser refuses them, or the canonicalisation does (fractions, integers past 2^53 - 1, numbers that are not finite, lone surrogates).",
     ].join(" "),
