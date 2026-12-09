@@ -26,6 +26,7 @@ pub mod amount;
 pub mod approval;
 pub mod client;
 pub mod error;
+pub mod jcs;
 pub mod ledger;
 pub mod network;
 pub mod policy;
@@ -56,7 +57,7 @@ pub use error::{DeniedEntry, Error, PaymentDenied};
 pub use ledger::{
     ApprovedBy, JsonlLedger, Ledger, MemoryLedger, Receipt, ReceiptDecision, ReceiptStatus,
 };
-pub use policy::{Decision, Policy, Reason};
+pub use policy::{Decision, Policy, PolicyError, Reason, Verdict};
 pub use scheme::SchemeClient;
 pub use types::{
     PaymentPayload, PaymentPayloadV1, PaymentRequired, PaymentRequiredV1, PaymentRequirements,

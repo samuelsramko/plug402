@@ -24,10 +24,16 @@ fn policy_vectors() {
         let got = policy.decide_entry(&case["requirement"], version, &state);
         let want_decision = case["expected"]["decision"].as_str().unwrap();
         let want_reason = case["expected"]["reason"].as_str().unwrap();
-        if got.decision.as_str() != want_decision || got.reason.as_str() != want_reason {
+        let want_rule = case["expected"]["rule"].as_str().map(str::to_owned);
+        if got.decision.as_str() != want_decision
+            || got.reason.as_str() != want_reason
+            || got.rule_ref() != want_rule
+        {
             failures.push(format!(
-                "{name}: got {}/{}, want {want_decision}/{want_reason}",
-                got.decision, got.reason
+                "{name}: got {}/{}/{:?}, want {want_decision}/{want_reason}/{want_rule:?}",
+                got.decision,
+                got.reason,
+                got.rule_ref()
             ));
         }
     }

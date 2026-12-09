@@ -30,6 +30,8 @@ fn receipt(
         approved_by: ApprovedBy::Policy,
         status,
         transaction: None,
+        policy_hash: None,
+        rule: None,
     }
 }
 
@@ -254,5 +256,43 @@ fn jsonl_reads_receipts_written_elsewhere() {
     assert_eq!(all.len(), 1);
     assert_eq!(all[0].approved_by, ApprovedBy::Human);
     assert_eq!(all[0].ts_millis().unwrap() % 1000, 123);
+    // A receipt written by plug402 0.1 has no policyHash and no rule.
+    assert_eq!(
+        (all[0].policy_hash.as_deref(), all[0].rule.as_deref()),
+        (None, None)
+    );
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn jsonl_round_trips_policy_hash_and_rule_next_to_0_1_receipts() {
+    let path = temp_path("policy-hash.receipts.jsonl");
+    let now = now_millis();
+    let old = receipt("old", now, NET, USDC, "100", ReceiptStatus::Settled);
+    let mut new = receipt("new", now, NET, USDC, "5", ReceiptStatus::Pending);
+    new.policy_hash = Some(format!("sha256:{}", "ab".repeat(32)));
+    new.rule = Some("limits[1]".into());
+    {
+        let ledger = JsonlLedger::open(&path).unwrap();
+        ledger.record(&old).unwrap();
+        ledger.record(&new).unwrap();
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<serde_json::Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert!(lines[0].get("policyHash").is_none() && lines[0].get("rule").is_none());
+    let keys: Vec<&str> = lines[1]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert!(keys.contains(&"policyHash") && keys.contains(&"rule"));
+    let all = JsonlLedger::open(&path).unwrap().receipts().unwrap();
+    assert_eq!(all, vec![old, new]);
+    let state = state_for(&all, NET, USDC, now);
+    assert_eq!(state.spent_today.to_string(), "105");
     std::fs::remove_file(&path).unwrap();
 }

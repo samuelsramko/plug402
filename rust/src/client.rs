@@ -14,7 +14,7 @@ use crate::ledger::{
     format_timestamp, new_receipt_id, now_millis, state_for, ApprovedBy, Ledger, MemoryLedger,
     Receipt, ReceiptDecision, ReceiptStatus,
 };
-use crate::policy::{choose, Decision, EntryVerdict, Policy, Reason, Verdict};
+use crate::policy::{choose, Decision, EntryVerdict, Policy, PolicyError, Reason, Verdict};
 use crate::scheme::SchemeClient;
 use crate::types::{
     decode_header, encode_header, InvalidRequirement, PaymentPayload, PaymentPayloadV1,
@@ -148,6 +148,9 @@ pub fn origin_of(url: &str) -> String {
 /// Pays `402` challenges under a spend policy. Cheap to share behind an [`Arc`].
 pub struct X402Client {
     policy: Policy,
+    // Computed once, when the client is built (spec §4.1); an error when the
+    // policy cannot be hashed, which refuses every payment.
+    policy_hash: Result<String, String>,
     ledger: Arc<dyn Ledger>,
     approver: Option<Arc<dyn Approver>>,
     schemes: Vec<Arc<dyn SchemeClient>>,
@@ -209,9 +212,10 @@ impl X402ClientBuilder {
         self.scheme(crate::svm::ExactSvm::new(signer, rpc))
     }
 
-    /// Builds the client.
+    /// Builds the client and computes the policy hash every receipt records.
     pub fn build(self) -> X402Client {
         X402Client {
+            policy_hash: self.policy.policy_hash().map_err(|e| e.0),
             policy: self.policy,
             ledger: self.ledger.unwrap_or_else(|| Arc::new(MemoryLedger::new())),
             approver: self.approver,
@@ -242,6 +246,13 @@ impl X402Client {
         &self.policy
     }
 
+    /// The policy hash every receipt records (spec §4.1), computed when the client
+    /// was built. `None` when the policy cannot be hashed (a number outside the
+    /// schema); such a client refuses every payment with [`Error::InvalidPolicy`].
+    pub fn policy_hash(&self) -> Option<&str> {
+        self.policy_hash.as_deref().ok()
+    }
+
     /// The receipt ledger.
     pub fn ledger(&self) -> &Arc<dyn Ledger> {
         &self.ledger
@@ -263,10 +274,7 @@ impl X402Client {
         receipts: &[Receipt],
         now_ms: i64,
     ) -> Vec<EntryVerdict> {
-        let deny = |reason| Verdict {
-            decision: Decision::Deny,
-            reason,
-        };
+        let deny = Verdict::deny;
         if !self.policy.origin_allowed(origin) {
             let detail =
                 format!("{origin} is plain http and not loopback; set allowHttp to pay it");
@@ -334,6 +342,10 @@ impl X402Client {
     ) -> Result<PreparedPayment, Error> {
         let origin = origin_of(resource_url);
         let parsed = parse_all(challenge);
+        let policy_hash = self
+            .policy_hash
+            .clone()
+            .map_err(|e| Error::InvalidPolicy(PolicyError(e)))?;
 
         let chosen = {
             let _guard = self.decide_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -344,8 +356,14 @@ impl X402Client {
                 None => return Err(denied(&verdicts)),
                 Some((index, Decision::Allow)) => {
                     let r = parsed[index].as_ref().expect("allowed entries parsed");
-                    let receipt =
-                        new_receipt(&origin, r, now, ReceiptDecision::Allow, ApprovedBy::Policy);
+                    let receipt = new_receipt(
+                        &origin,
+                        r,
+                        now,
+                        (ReceiptDecision::Allow, ApprovedBy::Policy),
+                        &policy_hash,
+                        &verdicts[index].verdict,
+                    );
                     self.ledger.record(&receipt)?;
                     Chosen::Reserved(index, Box::new(receipt))
                 }
@@ -380,7 +398,15 @@ impl X402Client {
                 if verdicts[i].verdict.decision == Decision::Deny {
                     return Err(denied(&verdicts));
                 }
-                let receipt = new_receipt(&origin, r, now, ReceiptDecision::Ask, ApprovedBy::Human);
+                // The receipt records the rule of this second decision (spec §3.2 step 3).
+                let receipt = new_receipt(
+                    &origin,
+                    r,
+                    now,
+                    (ReceiptDecision::Ask, ApprovedBy::Human),
+                    &policy_hash,
+                    &verdicts[i].verdict,
+                );
                 self.ledger.record(&receipt)?;
                 (i, receipt)
             }
@@ -525,8 +551,9 @@ fn new_receipt(
     origin: &str,
     r: &PaymentRequirements,
     now_ms: i64,
-    decision: ReceiptDecision,
-    approved_by: ApprovedBy,
+    (decision, approved_by): (ReceiptDecision, ApprovedBy),
+    policy_hash: &str,
+    verdict: &Verdict,
 ) -> Receipt {
     Receipt {
         v: 1,
@@ -543,6 +570,8 @@ fn new_receipt(
         approved_by,
         status: ReceiptStatus::Pending,
         transaction: None,
+        policy_hash: Some(policy_hash.to_owned()),
+        rule: verdict.rule_ref(),
     }
 }
 

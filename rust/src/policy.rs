@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::amount::Amount;
+use crate::jcs;
 use crate::network;
 use crate::scheme;
 use crate::types::PaymentRequirements;
@@ -150,14 +151,25 @@ pub struct Verdict {
     pub decision: Decision,
     /// Why.
     pub reason: Reason,
+    /// Index in [`Policy::limits`] of the limit rule steps 5 to 9 checked the
+    /// payment against (the first rule matching its network and asset); `None`
+    /// when the answer came before step 5. Receipts record it as `limits[i]`.
+    pub rule: Option<usize>,
 }
 
 impl Verdict {
-    fn deny(reason: Reason) -> Self {
+    /// A `deny` that no limit rule decided.
+    pub fn deny(reason: Reason) -> Self {
         Verdict {
             decision: Decision::Deny,
             reason,
+            rule: None,
         }
+    }
+
+    /// The limit rule as a receipt records it: `limits[i]` (spec §4).
+    pub fn rule_ref(&self) -> Option<String> {
+        self.rule.map(|i| format!("limits[{i}]"))
     }
 }
 
@@ -250,10 +262,25 @@ impl Policy {
                 return err(format!("limits[{i}].asset is empty"));
             }
         }
-        if self.max_payments_per_minute == Some(0) {
-            return err("maxPaymentsPerMinute must be at least 1".into());
+        if let Some(n) = self.max_payments_per_minute {
+            if !(1..=jcs::MAX_SAFE_INTEGER).contains(&n) {
+                return err(
+                    "maxPaymentsPerMinute must be an integer from 1 to 9007199254740991".into(),
+                );
+            }
         }
         Ok(())
+    }
+
+    /// The policy hash every receipt records (spec §4.1): `"sha256:"` and the hex
+    /// SHA-256 of the RFC 8785 form of the policy document, `null` members
+    /// dropped. The document is this policy as it serialises, which for a policy
+    /// loaded with [`Policy::from_json`], [`Policy::from_value`] or
+    /// [`Policy::from_file`] hashes the same as the document it was read from.
+    /// [`X402Client`](crate::X402Client) computes it once, when it is built.
+    pub fn policy_hash(&self) -> Result<String, PolicyError> {
+        let document = serde_json::to_value(self).map_err(|e| PolicyError(e.to_string()))?;
+        jcs::document_hash(&document).map_err(|e| PolicyError(e.to_string()))
     }
 
     /// The schemes allowed, defaulting to `["exact"]`.
@@ -266,7 +293,13 @@ impl Policy {
 
     /// The first limit rule matching `network` and `asset`.
     pub fn limit_for(&self, network: &str, asset: &str) -> Option<&LimitRule> {
-        self.limits.iter().find(|rule| {
+        self.limit_index_for(network, asset)
+            .map(|i| &self.limits[i])
+    }
+
+    /// The index in [`Policy::limits`] of the first rule matching `network` and `asset`.
+    pub fn limit_index_for(&self, network: &str, asset: &str) -> Option<usize> {
+        self.limits.iter().position(|rule| {
             rule_network_matches(&rule.network, network)
                 && rule_asset_matches(&rule.asset, network, asset)
         })
@@ -324,39 +357,39 @@ impl Policy {
             }
         }
         // 4. limit rule
-        let Some(rule) = self.limit_for(&r.network, &r.asset) else {
+        let Some(index) = self.limit_index_for(&r.network, &r.asset) else {
             return Verdict::deny(Reason::NoLimit);
+        };
+        let rule = &self.limits[index];
+        let verdict = |decision, reason| Verdict {
+            decision,
+            reason,
+            rule: Some(index),
         };
         // 5. per request
         if r.amount > rule.max_per_request {
-            return Verdict::deny(Reason::OverPerRequest);
+            return verdict(Decision::Deny, Reason::OverPerRequest);
         }
         // 6. per day
         if let Some(max_per_day) = &rule.max_per_day {
             if state.spent_today.add(&r.amount) > *max_per_day {
-                return Verdict::deny(Reason::OverDaily);
+                return verdict(Decision::Deny, Reason::OverDaily);
             }
         }
         // 7. rate
         if let Some(max) = self.max_payments_per_minute {
             if state.payments_last_minute >= max {
-                return Verdict::deny(Reason::RateLimited);
+                return verdict(Decision::Deny, Reason::RateLimited);
             }
         }
         // 8. ask
         if let Some(ask_above) = &rule.ask_above {
             if r.amount > *ask_above {
-                return Verdict {
-                    decision: Decision::Ask,
-                    reason: Reason::NeedsApproval,
-                };
+                return verdict(Decision::Ask, Reason::NeedsApproval);
             }
         }
         // 9. allow
-        Verdict {
-            decision: Decision::Allow,
-            reason: Reason::WithinPolicy,
-        }
+        verdict(Decision::Allow, Reason::WithinPolicy)
     }
 
     /// Decides one raw `accepts` entry (spec §3.1, steps 0 to 9).
@@ -491,6 +524,12 @@ mod tests {
         v["maxPaymentsPerMinute"] = json!(0);
         assert!(Policy::from_value(v).is_err());
         let mut v = base.clone();
+        v["maxPaymentsPerMinute"] = json!(9007199254740992u64);
+        assert!(Policy::from_value(v).is_err());
+        let mut v = base.clone();
+        v["maxPaymentsPerMinute"] = json!(9007199254740991u64);
+        assert!(Policy::from_value(v).is_ok());
+        let mut v = base.clone();
         v["limits"] = json!([{"network":"*","asset":"*","maxPerRequest":"010"}]);
         assert!(Policy::from_value(v).is_err());
         let mut v = base.clone();
@@ -506,7 +545,11 @@ mod tests {
     fn choose_prefers_allow_then_ask() {
         let v = |index, decision, reason| EntryVerdict {
             index,
-            verdict: Verdict { decision, reason },
+            verdict: Verdict {
+                decision,
+                reason,
+                rule: None,
+            },
             detail: None,
         };
         let entries = [

@@ -3,8 +3,11 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use plug402::ledger::{format_timestamp, now_millis};
 use plug402::{
-    BoxFuture, Challenge, Error, PaymentRequirements, Policy, Reason, SchemeClient, X402Client,
+    ApprovalRequest, ApprovedBy, BoxFuture, Challenge, Error, Ledger, MemoryLedger,
+    PaymentRequirements, Policy, Reason, Receipt, ReceiptDecision, ReceiptStatus, SchemeClient,
+    X402Client,
 };
 use serde_json::{json, Value};
 
@@ -166,4 +169,124 @@ async fn invalid_entries_say_which_field() {
         .unwrap()
         .contains("maxTimeoutSeconds"));
     assert!(denied.to_string().contains("[0] invalid-requirement"));
+}
+
+/// Two rules: the first never covers this asset, the second asks above 50000
+/// and caps the day at 100000.
+fn second_rule_asks() -> Policy {
+    Policy::from_value(json!({
+        "version": 1,
+        "networks": ["eip155:84532"],
+        "limits": [
+            {"network": "eip155:84532", "asset": "0x000000000000000000000000000000000000dEaD", "maxPerRequest": "1"},
+            {"network": "eip155:*", "asset": "*", "maxPerRequest": "100000", "maxPerDay": "100000", "askAbove": "50000"}
+        ]
+    }))
+    .unwrap()
+}
+
+fn evm_entry_amount(amount: &str) -> Value {
+    let mut e = evm_entry(json!({"name": "USDC", "version": "2"}));
+    e["amount"] = json!(amount);
+    e
+}
+
+/// An approver that, while "the human decides", records another payment of
+/// `amount` in the shared ledger.
+fn client_with_concurrent_payment(amount: &'static str) -> (X402Client, Arc<MemoryLedger>) {
+    let ledger = Arc::new(MemoryLedger::new());
+    let shared = ledger.clone();
+    let client = X402Client::builder(second_rule_asks())
+        .shared_ledger(ledger.clone())
+        .scheme(FakeEvm(Arc::new(AtomicUsize::new(0))))
+        .approver(move |req: &ApprovalRequest| {
+            let other = Receipt {
+                v: 1,
+                id: "concurrent".into(),
+                ts: format_timestamp(now_millis()),
+                origin: "https://other.example".into(),
+                network: req.network.clone(),
+                asset: req.asset.clone(),
+                amount: amount.into(),
+                pay_to: req.pay_to.clone(),
+                scheme: "exact".into(),
+                x402_version: 2,
+                decision: ReceiptDecision::Allow,
+                approved_by: ApprovedBy::Policy,
+                status: ReceiptStatus::Pending,
+                transaction: None,
+                policy_hash: None,
+                rule: None,
+            };
+            shared.record(&other).unwrap();
+            true
+        })
+        .build();
+    (client, ledger)
+}
+
+#[tokio::test]
+async fn receipts_record_the_policy_hash_and_the_rule_of_the_decision_after_approval() {
+    let (client, ledger) = client_with_concurrent_payment("30000");
+    let prepared = client
+        .prepare(
+            "https://api.example.com/data",
+            &challenge(vec![evm_entry_amount("60000")]),
+        )
+        .await
+        .unwrap();
+    let receipt = prepared.receipt;
+    assert_eq!(receipt.decision, ReceiptDecision::Ask);
+    assert_eq!(receipt.approved_by, ApprovedBy::Human);
+    assert_eq!(receipt.rule.as_deref(), Some("limits[1]"));
+    let hash = second_rule_asks().policy_hash().unwrap();
+    assert_eq!(receipt.policy_hash.as_deref(), Some(hash.as_str()));
+    assert_eq!(client.policy_hash(), Some(hash.as_str()));
+    assert_eq!(ledger.receipts().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn an_approved_payment_over_the_limit_when_decided_again_is_refused() {
+    // 50000 lands while the human decides: 50000 + 60000 > maxPerDay 100000.
+    let (client, ledger) = client_with_concurrent_payment("50000");
+    let err = client
+        .prepare(
+            "https://api.example.com/data",
+            &challenge(vec![evm_entry_amount("60000")]),
+        )
+        .await
+        .unwrap_err();
+    let Error::Denied(denied) = err else {
+        panic!("expected PaymentDenied, got {err}");
+    };
+    assert_eq!(denied.entries[0].reason, Reason::OverDaily);
+    let ids: Vec<String> = ledger
+        .receipts()
+        .unwrap()
+        .into_iter()
+        .map(|r| r.id)
+        .collect();
+    assert_eq!(ids, vec!["concurrent".to_owned()]);
+}
+
+#[tokio::test]
+async fn a_policy_that_cannot_be_hashed_pays_nothing() {
+    // Built in code past validation: maxPaymentsPerMinute above 2^53 - 1.
+    let mut policy = policy(None);
+    policy.max_payments_per_minute = Some(1 << 60);
+    assert!(policy.policy_hash().is_err());
+    let signed = Arc::new(AtomicUsize::new(0));
+    let client = X402Client::builder(policy)
+        .scheme(FakeEvm(signed.clone()))
+        .build();
+    assert_eq!(client.policy_hash(), None);
+    let err = client
+        .prepare(
+            "https://api.example.com/data",
+            &challenge(vec![evm_entry(json!({}))]),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, Error::InvalidPolicy(_)), "{err}");
+    assert_eq!(signed.load(Ordering::SeqCst), 0);
 }

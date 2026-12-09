@@ -185,7 +185,9 @@ match http.get(url).send().await {
 
 ## Receipts
 
-Every payment gets a receipt (spec §4): `v`, `id`, `ts` (UTC), `origin` (scheme, host and port only), `network` (CAIP-2, v1 names mapped), `asset`, `amount`, `payTo`, `scheme`, `x402Version`, `decision` (`allow`/`ask`), `approvedBy` (`policy`/`human`), `status` and `transaction`. A receipt never holds the full URL, query, headers, body, signature, payload or any key.
+Every payment gets a receipt (spec §4): `v`, `id`, `ts` (UTC), `origin` (scheme, host and port only), `network` (CAIP-2, v1 names mapped), `asset`, `amount`, `payTo`, `scheme`, `x402Version`, `decision` (`allow`/`ask`), `approvedBy` (`policy`/`human`), `status`, `transaction`, `policyHash` and `rule`. A receipt never holds the full URL, query, headers, body, signature, payload or any key.
+
+- `policyHash` is the policy the payment was decided under: `"sha256:"` and the SHA-256 of the policy document's RFC 8785 canonical JSON, `null` members dropped (spec §4.1). `X402Client` computes it once when it is built (`client.policy_hash()`, or `Policy::policy_hash`). `rule` is the limit rule that decided, `limits[i]` (zero-based): for `allow` the rule the payment stayed within, for `ask` the rule whose `askAbove` it crossed, from the decision made again after the human approved. Receipts written by plug402 0.1 have neither field (`None`).
 
 - `pending` is written **before** the paid request is sent, under a lock, so concurrent requests cannot spend the same budget twice.
 - `settled` when the settlement response (`PAYMENT-RESPONSE`, `X-PAYMENT-RESPONSE` in v1) says `success: true`, with its transaction.
