@@ -12,7 +12,7 @@ It is the TypeScript [`plug402`](../ts/) package (`wrapFetch`, the policy, the r
 |---|---|---|
 | `pay_fetch` | `url` (string, required), `method` (`GET` default, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`), `headers` (object of strings), `body` (string, not with `GET`/`HEAD`) | Makes one HTTP request to an allowlisted origin. If it answers `402` with x402 terms, the plug402 policy decides; the wallet signs only if the policy (or a person) allows it; the request is retried once with the payment. Returns the status, the body (capped, text only) and the receipt. |
 | `spend_status` | none | The policy in force: networks, origins, maximum per request, daily budget and what is left of it today (UTC), the approval threshold, the rate limit, the wallet addresses, recent payments. |
-| `receipts` | `limit` (1 to 100, default 20) | Recent receipts, newest first, in the [spec's receipt format](../spec/README.md#4-receipts): origin only, never URLs. |
+| `receipts` | `limit` (1 to 100, default 20) | Recent receipts, newest first, in the [spec's receipt format](../spec/README.md#4-receipts): origin only, never URLs. A receipt records the policy hash (`policyHash`) and the limit rule that decided it (`rule`, `limits[i]`); receipts written by plug402 0.1 have neither. |
 
 The tool descriptions tell the model that payments are limited and that a person may be asked. `pay_fetch` is annotated `readOnlyHint: false, destructiveHint: true`, a hint clients can use to ask before running it.
 
