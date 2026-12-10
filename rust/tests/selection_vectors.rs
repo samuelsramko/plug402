@@ -65,6 +65,8 @@ fn seed_receipt(id: String, ts: i64, network: &str, asset: &str, amount: &str) -
         approved_by: ApprovedBy::Policy,
         status: ReceiptStatus::Settled,
         transaction: None,
+        policy_hash: None,
+        rule: None,
     }
 }
 
@@ -192,6 +194,17 @@ async fn selection_vectors() {
                 let approved_by = serde_json::to_value(prepared.receipt.approved_by).unwrap();
                 assert_eq!(decision, paid["decision"], "{name}: decision");
                 assert_eq!(approved_by, paid["approvedBy"], "{name}: approvedBy");
+                assert_eq!(
+                    prepared.receipt.policy_hash.as_deref(),
+                    paid["policyHash"].as_str(),
+                    "{name}: policyHash"
+                );
+                assert_eq!(client.policy_hash(), paid["policyHash"].as_str(), "{name}");
+                assert_eq!(
+                    prepared.receipt.rule.as_deref(),
+                    paid["rule"].as_str(),
+                    "{name}: rule"
+                );
                 assert_eq!(prepared.receipt.status, ReceiptStatus::Pending, "{name}");
                 assert_eq!(
                     prepared.receipt.origin,

@@ -45,11 +45,13 @@ import {
   type Receipt,
   type ReceiptStatus,
 } from "./ledger.js";
+import { ruleRef } from "./hash.js";
 import {
   decideNormalized,
   isEvmNetwork,
   normalizeRequirement,
   parsePolicy,
+  policyHash as hashPolicy,
   selectRequirement,
   V1_NETWORKS,
   type EntryResult,
@@ -96,10 +98,12 @@ export interface WrapFetchOptions {
 
 export type FetchLike = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
-/** A fetch that pays under the policy. Exposes the ledger and the parsed policy. */
+/** A fetch that pays under the policy. Exposes the ledger, the parsed policy and its hash. */
 export interface PaidFetch extends FetchLike {
   readonly ledger: Ledger;
   readonly policy: Policy;
+  /** The policy hash every receipt records (spec section 4.1), computed once here. */
+  readonly policyHash: string;
 }
 
 interface SchemeSet {
@@ -158,6 +162,12 @@ function unsupportedWith(schemes: SchemeSet, svmConfig: ClientSvmConfig | undefi
     }
     return undefined;
   };
+}
+
+/** An allow or ask decision always comes from a limit rule (spec section 3.1, steps 8 and 9). */
+function ruleIndexOf(result: { readonly ruleIndex?: number } | undefined): number {
+  if (result?.ruleIndex === undefined) throw new Error("plug402: an allow or ask decision without a limit rule");
+  return result.ruleIndex;
 }
 
 /** Thrown inside the wrapped fetch to hand a 402 without x402 data back unchanged. */
@@ -300,6 +310,7 @@ function serverReason(response: Response, paymentRequiredBody: string | undefine
 export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): PaidFetch {
   if (typeof fetchImpl !== "function") throw new TypeError("plug402: wrapFetch needs a fetch function");
   const policy = parsePolicy(options.policy);
+  const policyHash = hashPolicy(policy);
   const ledger = options.ledger ?? new MemoryLedger();
   const now = options.now ?? (() => Date.now());
   const approve = options.approve;
@@ -316,6 +327,7 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
     r: NormalizedRequirement & { network: string },
     origin: string,
     decision: "allow" | "ask",
+    ruleIndex: number,
   ): Promise<void> {
     const receipt: Receipt = {
       v: 1,
@@ -332,6 +344,8 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
       approvedBy: decision === "allow" ? "policy" : "human",
       status: "pending",
       transaction: null,
+      policyHash,
+      rule: ruleRef(ruleIndex),
     };
     await ledger.put(receipt);
     attempt.chosen = chosen;
@@ -364,7 +378,7 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
       const pick = selection.pick;
       if (pick?.decision === "allow") {
         const r = normalizeRequirement(accepts[pick.index], x402Version) as NormalizedRequirement & { network: string };
-        await reserve(attempt, accepts[pick.index] as object, r, origin, "allow");
+        await reserve(attempt, accepts[pick.index] as object, r, origin, "allow", ruleIndexOf(selection.entries[pick.index]));
       }
       return selection;
     });
@@ -398,7 +412,8 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
         );
         throw new PaymentDenied(denied(updated));
       }
-      await reserve(attempt, raw, r, origin, "ask");
+      // The receipt records the rule of this second decision: the one the payment is made under.
+      await reserve(attempt, raw, r, origin, "ask", ruleIndexOf(again));
     });
   }
 
@@ -468,5 +483,5 @@ export function wrapFetch(fetchImpl: FetchLike, options: WrapFetchOptions): Paid
     return response;
   };
 
-  return Object.assign(paidFetch, { ledger, policy });
+  return Object.assign(paidFetch, { ledger, policy, policyHash });
 }

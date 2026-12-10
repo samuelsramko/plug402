@@ -18,6 +18,8 @@ public data class EntryDecision(
     val reason: Reason,
     /** For [Reason.UNSUPPORTED]: what this client cannot do (no signer, unsupported field...). */
     val detail: String? = null,
+    /** As in [PolicyDecision.ruleIndex]: the limit rule the policy decided this entry with. */
+    val ruleIndex: Int? = null,
 )
 
 /**

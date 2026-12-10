@@ -4,11 +4,14 @@ A :class:`Policy` decides one ``PaymentRequirements`` entry at a time
 (:meth:`Policy.decide`, spec 3.1). :func:`evaluate` decides every entry of
 ``accepts`` in the server's order and :func:`choose` picks the one to pay
 (spec 3.2). Amounts are arbitrary-precision ``int`` values, never floats.
+:attr:`Policy.policy_hash` identifies the policy on every receipt (spec 4.1).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import os
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -27,6 +30,7 @@ __all__ = [
     "Requirement",
     "State",
     "V1_NETWORKS",
+    "canonical_json",
     "choose",
     "evaluate",
     "is_insecure_origin",
@@ -80,6 +84,95 @@ def same_address(network: str, a: str, b: str) -> bool:
     if _namespace(network) == "eip155":
         return a.lower() == b.lower()
     return a == b
+
+
+# ----------------------------------------------------------------------------
+# Canonical JSON and the policy hash (spec 4.1)
+# ----------------------------------------------------------------------------
+
+#: The largest integer every language reads exactly from JSON (2^53 - 1).
+MAX_SAFE_INTEGER = 2**53 - 1
+
+_JCS_ESCAPES = {
+    '"': '\\"',
+    "\\": "\\\\",
+    "\b": "\\b",
+    "\f": "\\f",
+    "\n": "\\n",
+    "\r": "\\r",
+    "\t": "\\t",
+}
+
+
+def _jcs_string(s: str) -> str:
+    out = ['"']
+    for ch in s:
+        code = ord(ch)
+        if ch in _JCS_ESCAPES:
+            out.append(_JCS_ESCAPES[ch])
+        elif code < 0x20:
+            out.append(f"\\u{code:04x}")
+        elif 0xD800 <= code <= 0xDFFF:
+            raise ValueError("a string with a lone surrogate cannot be canonicalised")
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def _jcs_number(n: int | float) -> str:
+    if isinstance(n, float):
+        if not math.isfinite(n) or not n.is_integer():
+            raise ValueError(f"only integers can be canonicalised, not {n!r}")
+        n = int(n)
+    if abs(n) > MAX_SAFE_INTEGER:
+        raise ValueError(f"only integers of magnitude at most 2^53 - 1 can be canonicalised, not {n}")
+    return str(n)
+
+
+def canonical_json(value: Any) -> str:
+    """The RFC 8785 (JSON Canonicalization Scheme) form of a JSON value.
+
+    Member names are sorted by UTF-16 code units; strings escape only ``"``,
+    ``\\`` and U+0000 to U+001F. Numbers must be integers of magnitude at most
+    2^53 - 1 (``1.0`` is written ``1``), the only numbers a valid policy holds
+    (spec 4.1); anything else, and lone surrogates, raise ``ValueError``.
+    """
+    if value is None:
+        return "null"
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if isinstance(value, (int, float)):
+        return _jcs_number(value)
+    if isinstance(value, str):
+        return _jcs_string(value)
+    if isinstance(value, Mapping):
+        names = sorted(value, key=lambda k: str(k).encode("utf-16-be", "surrogatepass"))
+        members = []
+        for name in names:
+            if not isinstance(name, str):
+                raise ValueError("object member names must be strings")
+            members.append(f"{_jcs_string(name)}:{canonical_json(value[name])}")
+        return "{" + ",".join(members) + "}"
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(canonical_json(item) for item in value) + "]"
+    raise ValueError(f"not a JSON value: {type(value).__name__}")
+
+
+def _drop_nulls(value: Any) -> Any:
+    """``value`` without object members whose value is ``null`` (spec 4.1, step 2)."""
+    if isinstance(value, Mapping):
+        return {k: _drop_nulls(v) for k, v in value.items() if v is not None}
+    if isinstance(value, (list, tuple)):
+        return [_drop_nulls(v) for v in value]
+    return value
+
+
+def _document_hash(document: Mapping[str, Any]) -> str:
+    canonical = canonical_json(_drop_nulls(document))
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 # ----------------------------------------------------------------------------
@@ -138,6 +231,11 @@ class Policy:
 
     Build one with :meth:`from_dict`, :meth:`from_file`, :meth:`from_json` or
     :meth:`load`. Default deny: a payment that no limit rule covers is refused.
+
+    :attr:`policy_hash` is computed once, here: ``"sha256:"`` and the hex
+    SHA-256 of the RFC 8785 form of the document as loaded, ``null`` members
+    dropped (spec 4.1). A policy built in code is hashed as its minimal
+    document (defaults left out). Every receipt records it.
     """
 
     networks: tuple[str, ...]
@@ -147,12 +245,64 @@ class Policy:
     max_payments_per_minute: int | None = None
     allow_http: bool = False
     raw: Mapping[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    policy_hash: str = field(default="", init=False, compare=False)
+
+    def __post_init__(self) -> None:
+        document: Mapping[str, Any] = self._document()
+        if self.raw:
+            # The document as loaded, as long as the fields are still the ones it describes
+            # (``dataclasses.replace`` copies ``raw`` along with changed fields).
+            try:
+                described: dict[str, Any] | None = Policy._fields(self.raw)
+            except PolicyError:
+                described = None
+            if described is not None and all(getattr(self, k) == v for k, v in described.items()):
+                document = self.raw
+        try:
+            digest = _document_hash(document)
+        except ValueError as e:
+            raise PolicyError(f"the policy cannot be hashed: {e}") from None
+        object.__setattr__(self, "policy_hash", digest)
+
+    def _document(self) -> dict[str, Any]:
+        """The minimal JSON document of a policy built in code (spec 4.1, step 1).
+
+        Members at their default (``schemes`` of ``["exact"]``, ``payTo`` of ``None``,
+        ``allowHttp`` false) and unset optional members are left out.
+        """
+        limits = []
+        for rule in self.limits:
+            doc: dict[str, Any] = {
+                "network": rule.network,
+                "asset": rule.asset,
+                "maxPerRequest": str(rule.max_per_request),
+            }
+            if rule.max_per_day is not None:
+                doc["maxPerDay"] = str(rule.max_per_day)
+            if rule.ask_above is not None:
+                doc["askAbove"] = str(rule.ask_above)
+            limits.append(doc)
+        out: dict[str, Any] = {"version": 1, "networks": list(self.networks), "limits": limits}
+        if tuple(self.schemes) != ("exact",):
+            out["schemes"] = list(self.schemes)
+        if self.pay_to is not None:
+            out["payTo"] = list(self.pay_to)
+        if self.max_payments_per_minute is not None:
+            out["maxPaymentsPerMinute"] = self.max_payments_per_minute
+        if self.allow_http:
+            out["allowHttp"] = True
+        return out
 
     # -- loading ---------------------------------------------------------------
 
     @classmethod
     def from_dict(cls, doc: Mapping[str, Any]) -> Policy:
         """Validate a policy object and build a :class:`Policy`."""
+        return cls(**cls._fields(doc), raw=json.loads(json.dumps(doc)))
+
+    @staticmethod
+    def _fields(doc: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate a policy object; the constructor arguments it describes."""
         if not isinstance(doc, Mapping):
             raise PolicyError("a policy must be a JSON object")
         extra = set(doc) - _POLICY_KEYS
@@ -205,22 +355,21 @@ class Policy:
         rate: int | None = None
         if "maxPaymentsPerMinute" in doc:
             rate = doc["maxPaymentsPerMinute"]
-            if not isinstance(rate, int) or isinstance(rate, bool) or rate < 1:
-                raise PolicyError("maxPaymentsPerMinute must be an integer >= 1")
+            if not isinstance(rate, int) or isinstance(rate, bool) or not 1 <= rate <= MAX_SAFE_INTEGER:
+                raise PolicyError("maxPaymentsPerMinute must be an integer from 1 to 9007199254740991")
 
         allow_http = doc.get("allowHttp", False)
         if not isinstance(allow_http, bool):
             raise PolicyError("allowHttp must be true or false")
 
-        return cls(
-            networks=tuple(networks),
-            limits=tuple(rules),
-            schemes=tuple(schemes),
-            pay_to=None if pay_to is None else tuple(pay_to),
-            max_payments_per_minute=rate,
-            allow_http=allow_http,
-            raw=json.loads(json.dumps(doc)),
-        )
+        return {
+            "networks": tuple(networks),
+            "limits": tuple(rules),
+            "schemes": tuple(schemes),
+            "pay_to": None if pay_to is None else tuple(pay_to),
+            "max_payments_per_minute": rate,
+            "allow_http": allow_http,
+        }
 
     @classmethod
     def from_json(cls, text: str) -> Policy:
@@ -256,9 +405,14 @@ class Policy:
 
     def find_rule(self, network: str, asset: str) -> LimitRule | None:
         """The first limit rule that covers ``network`` + ``asset``, or ``None``."""
-        for rule in self.limits:
+        index = self.find_rule_index(network, asset)
+        return None if index is None else self.limits[index]
+
+    def find_rule_index(self, network: str, asset: str) -> int | None:
+        """Index in ``limits`` of the first rule that covers ``network`` + ``asset``, or ``None``."""
+        for i, rule in enumerate(self.limits):
             if rule.matches(network, asset):
-                return rule
+                return i
         return None
 
     def decide(
@@ -295,21 +449,22 @@ class Policy:
                 isinstance(r, str) and any(same_address(network, a, r) for a in allowed) for r in recipients
             ):
                 return Decision("deny", "payto-not-allowed", req)
-        rule = self.find_rule(network, req.asset)
-        if rule is None:  # step 4
+        i = self.find_rule_index(network, req.asset)
+        if i is None:  # step 4
             return Decision("deny", "no-limit", req)
+        rule = self.limits[i]
         if req.amount > rule.max_per_request:  # step 5
-            return Decision("deny", "over-per-request", req, rule)
+            return Decision("deny", "over-per-request", req, rule, rule_index=i)
         if rule.max_per_day is not None and state.spent_today + req.amount > rule.max_per_day:
-            return Decision("deny", "over-daily", req, rule)  # step 6
+            return Decision("deny", "over-daily", req, rule, rule_index=i)  # step 6
         if (
             self.max_payments_per_minute is not None
             and state.payments_last_minute >= self.max_payments_per_minute
         ):
-            return Decision("deny", "rate-limited", req, rule)  # step 7
+            return Decision("deny", "rate-limited", req, rule, rule_index=i)  # step 7
         if rule.ask_above is not None and req.amount > rule.ask_above:
-            return Decision("ask", "needs-approval", req, rule)  # step 8
-        return Decision("allow", "within-policy", req, rule)  # step 9
+            return Decision("ask", "needs-approval", req, rule, rule_index=i)  # step 8
+        return Decision("allow", "within-policy", req, rule, rule_index=i)  # step 9
 
 
 # ----------------------------------------------------------------------------
@@ -431,6 +586,9 @@ class Decision:
     """The answer for one entry: ``decision`` plus a spec reason code.
 
     ``detail`` is optional free text for ``unsupported`` (spec 3.2, step 1).
+    ``rule_index`` is the index in ``limits`` of ``rule``, the limit rule steps
+    5 to 9 checked the entry against; receipts record it as ``limits[i]``
+    (spec 4). Both are ``None`` when the answer came before step 5.
     """
 
     decision: DecisionKind
@@ -438,6 +596,12 @@ class Decision:
     requirement: Requirement | None = None
     rule: LimitRule | None = None
     detail: str | None = None
+    rule_index: int | None = None
+
+    @property
+    def rule_ref(self) -> str | None:
+        """``rule_index`` as a receipt writes it: ``limits[i]``, or ``None``."""
+        return None if self.rule_index is None else f"limits[{self.rule_index}]"
 
 
 StateFor = Callable[[str, str], State]

@@ -9,6 +9,7 @@ import {
   MemoryLedger,
   PaymentDenied,
   PaymentFailed,
+  policyHash,
   PolicyError,
   wrapFetch,
 } from "../dist/index.js";
@@ -73,8 +74,27 @@ for (const [label, x402Version, accepts, settleHeader] of [
     assert.equal(receipt.approvedBy, "policy");
     assert.equal(receipt.origin, "https://api.example.com");
     assert.match(receipt.id, /^[0-9a-f]{32}$/);
+    assert.equal(receipt.policyHash, policyHash(POLICY));
+    assert.equal(receipt.rule, isEvm ? "limits[0]" : "limits[1]");
   });
 }
+
+test("every receipt records the policy hash, computed once when the policy is loaded", async () => {
+  const { pay, ledger } = await setup({ accepts: [evmReq()] });
+  assert.match(pay.policyHash, /^sha256:[0-9a-f]{64}$/);
+  assert.equal(pay.policyHash, policyHash(POLICY));
+  assert.equal(pay.policyHash, policyHash(JSON.stringify(POLICY)), "the same document as text");
+  const { payTo: _payTo, ...withoutPayTo } = POLICY;
+  assert.equal(pay.policyHash, policyHash(withoutPayTo), "payTo: null means absent");
+  assert.notEqual(pay.policyHash, policyHash({ ...POLICY, maxPaymentsPerMinute: 31 }));
+  await pay(URL_PAID);
+  const receipts = ledger.list();
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].policyHash, pay.policyHash);
+  // The status update keeps both fields.
+  assert.equal(receipts[0].status, "settled");
+  assert.equal(receipts[0].rule, "limits[0]");
+});
 
 test("a response that is not 402 passes through: no signing, no receipt", async () => {
   const evm = spyEvmSigner();
@@ -195,6 +215,41 @@ test("ask: the callback approves; receipt says ask / human", async () => {
   assert.equal(receipt.decision, "ask");
   assert.equal(receipt.approvedBy, "human");
   assert.equal(receipt.status, "settled");
+  assert.equal(receipt.policyHash, policyHash(POLICY));
+  assert.equal(receipt.rule, "limits[0]");
+});
+
+test("ask: the receipt records the rule of the decision made again after approval", async () => {
+  // A wildcard rule first that never covers Solana, then the Solana rule with askAbove.
+  const policy = {
+    ...POLICY,
+    limits: [
+      { network: "eip155:*", asset: "*", maxPerRequest: "100000" },
+      { network: "solana:*", asset: "*", maxPerRequest: "200000", maxPerDay: "300000", askAbove: "150000" },
+    ],
+  };
+  const ledger = new MemoryLedger();
+  const { pay } = await setup({
+    accepts: [solReq("160000")],
+    policy,
+    ledger,
+    approve: async () => {
+      // While the human decides, another Solana payment lands; the limits still hold.
+      await ledger.put({
+        v: 1, id: "concurrent", ts: new Date().toISOString(), origin: "https://other.example", network: solReq().network,
+        asset: solReq().asset, amount: "100000", payTo: solReq().payTo, scheme: "exact", x402Version: 2,
+        decision: "allow", approvedBy: "policy", status: "pending", transaction: null,
+      });
+      return true;
+    },
+  });
+  const response = await pay(URL_PAID);
+  assert.equal(response.status, 200);
+  const receipt = ledger.list().find(r => r.id !== "concurrent");
+  assert.equal(receipt.decision, "ask");
+  assert.equal(receipt.approvedBy, "human");
+  assert.equal(receipt.rule, "limits[1]");
+  assert.equal(receipt.policyHash, policyHash(policy));
 });
 
 test("ask: a callback that returns anything but true refuses; nothing signed", async () => {
@@ -310,6 +365,7 @@ test("receipts hold the origin only: never the path, query, fragment, headers, b
   assert.equal(receipts[0].origin, "https://api.example.com:8443");
   assert.deepEqual(Object.keys(receipts[0]), [
     "v", "id", "ts", "origin", "network", "asset", "amount", "payTo", "scheme", "x402Version", "decision", "approvedBy", "status", "transaction",
+    "policyHash", "rule",
   ]);
 });
 

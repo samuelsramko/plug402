@@ -16,7 +16,11 @@ for (const c of vectors.cases) {
   test(`policy vector: ${c.name}`, () => {
     const policy = parsePolicy(c.policy);
     const state = { spentToday: c.state.spentToday, paymentsLastMinute: c.state.paymentsLastMinute };
-    assert.deepEqual(decide(policy, c.requirement, c.x402Version, state), c.expected);
+    const result = decide(policy, c.requirement, c.x402Version, state);
+    assert.deepEqual(
+      { decision: result.decision, reason: result.reason, rule: result.ruleIndex === undefined ? null : `limits[${result.ruleIndex}]` },
+      c.expected,
+    );
   });
 }
 
@@ -50,6 +54,7 @@ test("parsePolicy rejects documents that do not match the schema", () => {
     [{ ...POLICY, limits: [{ network: "*", asset: "*", maxPerRequest: "1", askAbove: "1.5" }] }, "$.limits[0].askAbove"],
     [{ ...POLICY, maxPaymentsPerMinute: 0 }, "$.maxPaymentsPerMinute"],
     [{ ...POLICY, maxPaymentsPerMinute: 1.5 }, "$.maxPaymentsPerMinute"],
+    [{ ...POLICY, maxPaymentsPerMinute: 2 ** 53 }, "$.maxPaymentsPerMinute"],
     [{ ...POLICY, allowHttp: "yes" }, "$.allowHttp"],
     [[], "$"],
   ];

@@ -76,7 +76,7 @@ A policy is a JSON document (schema: `policy.schema.json`). Every add-on loads i
   - `network`: an exact CAIP-2 id, a namespace wildcard (`eip155:*`, `solana:*`) or `*`.
   - `asset`: an exact asset id (EVM case-insensitive, Solana exact) or `*`.
   - `maxPerRequest` (required), `maxPerDay` (optional), `askAbove` (optional).
-- **`maxPaymentsPerMinute`** (optional): across all networks and assets.
+- **`maxPaymentsPerMinute`** (optional): across all networks and assets. An integer from 1 to 2^53 − 1 (9007199254740991), so that every number in a valid policy is an integer that hashes the same in every language (§4.1).
 - **`allowHttp`** (optional, default `false`): allow paying for non-loopback `http:` origins (see §3.2 step 0).
 
 ### 3.1 Decision
@@ -97,12 +97,14 @@ For one `PaymentRequirements` entry `r` (amount `a`, after mapping v1 fields to 
 | 8 | `askAbove` set and `a > askAbove` | ask | `needs-approval` |
 | 9 | otherwise | allow | `within-policy` |
 
+Steps 5 to 9 check the payment against one limit rule: the first that matches in step 4. Its zero-based index in `limits` is part of the decision (`spec/vectors/policy.json` lists it as `rule`, `"limits[i]"`, and `null` when the answer comes before step 5), and the receipt of a payment records it (§4).
+
 ### 3.2 Choosing among `accepts`
 
 0. If the request's origin is `http:` and its host is not loopback (`localhost`, `127.0.0.1`, `::1`), and the policy does not set `allowHttp: true`, deny every entry with `insecure-origin`.
 1. Decide every entry of `accepts`, in the server's order, with the policy (§3.1). Then, for each entry the policy would `allow` or `ask` about, check that the client can pay it; if not, the entry becomes `deny` with `unsupported` (an implementation may add a free-text `detail`): no signer configured for its chain family, or a transfer method, payment flow or Solana transaction version it does not implement. So a scheme outside the policy reports `scheme-not-allowed`, not `unsupported`. Every implementation must support Solana transaction version 0; version 1 is optional. A client may also refuse Solana `extra.splits` or `ataCreationRequired` payments it cannot build (the published TypeScript `@x402/svm` 2.32.0 cannot) as `unsupported`; the `payTo` allowlist check (step 3) still comes first.
 2. Pay with the first entry decided `allow`.
-3. If none is `allow` but at least one is `ask`, call the developer's approval callback with the first `ask` entry (read-only data: network, asset, amount, payTo, scheme, origin). Approved: decide the entry again with the current state (the limits may have filled while the human decided) and pay with it only if it is still `ask` or `allow`, receipt `approvedBy: "human"`. Rejected, no callback, or no longer within limits: refuse.
+3. If none is `allow` but at least one is `ask`, call the developer's approval callback with the first `ask` entry (read-only data: network, asset, amount, payTo, scheme, origin). Approved: decide the entry again with the current state (the limits may have filled while the human decided) and pay with it only if it is still `ask` or `allow`, receipt `decision: "ask"`, `approvedBy: "human"` and the `rule` of this second decision. Rejected, no callback, or no longer within limits: refuse.
 4. If nothing can be paid, raise the language's `PaymentDenied` error carrying, for every entry, its index and reason code. Never sign anything in this case.
 
 ### 3.3 State
@@ -136,18 +138,38 @@ One JSON object per payment, stored by a ledger. Every add-on ships an in-memory
   "decision": "allow",
   "approvedBy": "policy",
   "status": "settled",
-  "transaction": "0x… or a Solana signature, or null"
+  "transaction": "0x… or a Solana signature, or null",
+  "policyHash": "sha256:e51c91f230ca7592eb531bd3d9ce13248b40b2dc140ddaad16a0833f7e5d35ba",
+  "rule": "limits[0]"
 }
 ```
 
 - `origin` is scheme, host and port only. **Never store the full URL, query, headers or response body.**
 - `decision` is `allow` or `ask`; `approvedBy` is `policy` or `human`.
+- `policyHash` identifies the policy the payment was decided under: `"sha256:"` and 64 lowercase hex digits (§4.1). It is computed once, when the policy is loaded. (The example above is a payment of 10000 on Base Sepolia under the policy in §3.)
+- `rule` is the policy entry that decided: `"limits[i]"`, where `i` is the zero-based index, in decimal, of the limit rule the payment was checked against (the first rule matching its network and asset, §3.1 step 4). Together with `decision` it names the step of §3.1: `allow` is step 9 (within the rule's `maxPerRequest`, `maxPerDay` and `askAbove`), `ask` is step 8 (above the rule's `askAbove`) followed by a human's approval. For `ask` the rule is the one from the decision made again after the approval (§3.2 step 3), which is the decision the payment was made under. The checks that apply to every payment (`schemes`, `networks`, `payTo`, `maxPaymentsPerMinute`, `allowHttp`) are fixed by `policyHash`.
+- Replaying a payment: find the policy document whose hash is `policyHash`, read `limits[i]`, and decide the receipt's `scheme`, `network`, `asset`, `amount` and `payTo` again with §3.1, using the state (§3.3) rebuilt from the ledger's earlier receipts. The answer is `decision` with `rule`.
+- Both fields are additive and `v` stays `1`. Receipts written by plug402 0.1 do not have them: a reader must accept a receipt without them (or with `null`). Every receipt written now carries both.
 - A ledger never stores private keys, signatures or the payment payload.
+
+### 4.1 Policy hash
+
+```
+policyHash = "sha256:" + lowercase_hex(SHA-256(UTF-8(JCS(drop_nulls(document)))))
+```
+
+1. `document` is the policy as loaded (from a file, JSON text or an object), after it passed validation (§3). A policy built in code rather than read from a document is hashed as its **minimal document**: `version`, `networks` and `limits` (each rule with `maxPerDay` and `askAbove` only when set), plus `schemes` only when it is not `["exact"]`, `payTo` only when it is a list, `maxPaymentsPerMinute` only when set and `allowHttp` only when `true`. (Where an implementation's policy type keeps whether an optional member was given, as Rust's does, it is hashed as it serialises, like a document with those members.) The last case in `policies` of the vectors is the minimal document of the section 3 policy.
+2. `drop_nulls` removes every object member whose value is `null`. In a valid policy only `payTo` can be `null`, and `null` means the same as absent, so `"payTo": null` and no `payTo` give the same hash.
+3. `JCS` is the JSON Canonicalization Scheme, [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785): no whitespace; object members sorted by the UTF-16 code units of their names (so `"😀"`, U+1F600, sorts before `"ﬁ"`, U+FB01); arrays keep their order; strings escape only `"`, `\` and U+0000 to U+001F (`\b`, `\t`, `\n`, `\f`, `\r`, the others as `\u00xx` in lowercase hex) and write every other character as UTF-8 (`/`, U+007F and U+2028 included); a string with a lone surrogate is refused (RFC 8785 requires I-JSON).
+4. Numbers: RFC 8785 writes numbers as ECMAScript does. The only numbers in a valid policy are integers (`version`, which is 1, and `maxPaymentsPerMinute`, at most 2^53 − 1 per the schema), so plug402 implements only that case: a number whose value, read as an IEEE-754 double, is an integer of magnitude at most 2^53 − 1 is written as its plain decimal digits (`1`, `1.0`, `1e0` and `10E-1` all become `1`; `-0` becomes `0`). Any other number (a fraction, a larger magnitude, NaN, an infinity) is outside the schema and refused, so such a policy does not load. Whether a parser accepts `1.0` for an integer field is up to the implementation's validation (§3); if it does, the hash is the same as for `1`.
+
+Two documents that differ only in member order, whitespace, string escapes, the spelling of a number or a `null` `payTo` have the same hash; any other change, including the order of `limits`, gives a new one. Shared vectors: `spec/vectors/policy-hash.json`.
 
 ## 5. Conformance
 
-- `spec/vectors/policy.json`: decision cases (`policy`, `requirement`, `state`, expected `decision` and `reason`). Every language runs all of them.
-- `spec/vectors/selection.json`: choosing among `accepts` (added with the first implementation).
+- `spec/vectors/policy.json`: decision cases (`policy`, `requirement`, `state`, expected `decision`, `reason` and `rule`: the limit rule steps 5 to 9 used, `"limits[i]"`, or `null`). Every language runs all of them.
+- `spec/vectors/selection.json`: choosing among `accepts` (added with the first implementation). For a payment, `paid` holds the receipt's `decision`, `approvedBy`, `policyHash` and `rule`.
+- `spec/vectors/policy-hash.json`: the policy hash (§4.1). `policies`: valid policy documents as JSON text, with their canonical form (nulls dropped) and `policyHash`; every language loads each one through its policy loader, from text and from an already-parsed object, and gets that hash. `jcs`: JSON texts and their RFC 8785 form (nulls kept). `jcsRejects`: JSON texts the canonicalisation refuses (or the JSON parser already does).
 - `spec/vectors/evm-exact.json` and `spec/vectors/svm-exact.json`: signing vectors with **public test keys only** (for EVM, the well-known Anvil/Hardhat account #0; for Solana, a keypair from a fixed 32-byte seed of `0x01` bytes), fixed times, nonces and blockhashes, and the exact expected payload. Generated from the official TypeScript SDK and checked by every other language **by content, not bytes**: the official SDKs differ in bytes for equally valid payments (Python keeps `payTo` as the server sent it while TypeScript writes EIP-55; @solana/kit orders read-only accounts by base58 string, solders by key bytes). Compare EVM addresses case-insensitively and the EIP-712 digest and signature exactly; for Solana compare the header counts, the account set with its signer and writable flags, each instruction by program id, account addresses and data bytes, the blockhash and the empty fee-payer slot, and verify the payer signature over the message that implementation built.
 - Every add-on also tests against an **in-process mock x402 server** (no network): it returns `402` with `PAYMENT-REQUIRED`, checks the paid request's `PAYMENT-SIGNATURE` (shape, and for EVM that the signature recovers to the payer), and returns `200` with `PAYMENT-RESPONSE`. Same for v1.
 - Optional end-to-end tests against testnets (Base Sepolia, Solana devnet) run only when `PLUG402_E2E=1` and keys are in a local, git-ignored `.env`. They never run in CI by default and never use mainnet. Variable names, the same in every language: `PLUG402_E2E_EVM_PRIVATE_KEY`, `PLUG402_E2E_EVM_URL`, `PLUG402_E2E_SOLANA_SECRET_KEY`, `PLUG402_E2E_SVM_URL`, `PLUG402_E2E_SOLANA_RPC_URL`.

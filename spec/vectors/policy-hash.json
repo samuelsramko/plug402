@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "description": "plug402 policy-hash vectors (spec/README.md section 4.1). Hand-written JSON texts in ts/scripts/gen-vectors.mjs; canonical forms and hashes from a reference RFC 8785 implementation in that script and node:crypto, checked against the TypeScript implementation. policies: valid policy documents as JSON text (json), their canonical form with null members dropped (canonical) and policyHash = \"sha256:\" + lowercase hex SHA-256 of the UTF-8 bytes of canonical. Every language loads each json through its policy loader, from the text and from an already-parsed object, and gets policyHash. Cases 1 to 4 are one policy spelled four ways and share a hash, as do the two non-ASCII cases. The last case is the minimal document of the section 3 policy: a policy built in code with the same values (schemes and allowHttp left at their defaults) must hash to it (section 4.1, step 1). jcs: JSON texts and their RFC 8785 form (null members kept). Numbers are integers of magnitude at most 2^53 - 1 in any spelling; they are written as plain digits. jcsRejects: JSON texts that must not canonicalise: the language's JSON parser refuses them, or the canonicalisation does (fractions, integers past 2^53 - 1, numbers that are not finite, lone surrogates).",
+  "policies": [
+    {
+      "name": "the policy of section 3, as printed there",
+      "json": "{\n  \"version\": 1,\n  \"networks\": [\"eip155:84532\", \"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\n  \"schemes\": [\"exact\"],\n  \"payTo\": null,\n  \"limits\": [\n    {\n      \"network\": \"eip155:84532\",\n      \"asset\": \"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\n      \"maxPerRequest\": \"100000\",\n      \"maxPerDay\": \"1000000\",\n      \"askAbove\": \"50000\"\n    }\n  ],\n  \"maxPaymentsPerMinute\": 30\n}",
+      "canonical": "{\"limits\":[{\"askAbove\":\"50000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"maxPerDay\":\"1000000\",\"maxPerRequest\":\"100000\",\"network\":\"eip155:84532\"}],\"maxPaymentsPerMinute\":30,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"schemes\":[\"exact\"],\"version\":1}",
+      "policyHash": "sha256:e51c91f230ca7592eb531bd3d9ce13248b40b2dc140ddaad16a0833f7e5d35ba"
+    },
+    {
+      "name": "the same policy: members in another order, no whitespace",
+      "json": "{\"maxPaymentsPerMinute\":30,\"limits\":[{\"askAbove\":\"50000\",\"maxPerDay\":\"1000000\",\"maxPerRequest\":\"100000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"network\":\"eip155:84532\"}],\"payTo\":null,\"schemes\":[\"exact\"],\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"version\":1}",
+      "canonical": "{\"limits\":[{\"askAbove\":\"50000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"maxPerDay\":\"1000000\",\"maxPerRequest\":\"100000\",\"network\":\"eip155:84532\"}],\"maxPaymentsPerMinute\":30,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"schemes\":[\"exact\"],\"version\":1}",
+      "policyHash": "sha256:e51c91f230ca7592eb531bd3d9ce13248b40b2dc140ddaad16a0833f7e5d35ba"
+    },
+    {
+      "name": "the same policy without payTo (null means absent), with other whitespace",
+      "json": "{\n\t\"version\" : 1 ,\r\n\t\"networks\" : [ \"eip155:84532\" , \"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\" ] ,\n\t\"schemes\" : [ \"exact\" ] ,\n\t\"limits\" : [ { \"network\" : \"eip155:84532\" , \"asset\" : \"0x036CbD53842c5426634e7929541eC2318f3dCF7e\" , \"maxPerRequest\" : \"100000\" , \"maxPerDay\" : \"1000000\" , \"askAbove\" : \"50000\" } ] ,\n\t\"maxPaymentsPerMinute\" : 30\n}\n",
+      "canonical": "{\"limits\":[{\"askAbove\":\"50000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"maxPerDay\":\"1000000\",\"maxPerRequest\":\"100000\",\"network\":\"eip155:84532\"}],\"maxPaymentsPerMinute\":30,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"schemes\":[\"exact\"],\"version\":1}",
+      "policyHash": "sha256:e51c91f230ca7592eb531bd3d9ce13248b40b2dc140ddaad16a0833f7e5d35ba"
+    },
+    {
+      "name": "the same policy with escaped characters in names and values",
+      "json": "{\"\\u0076ersion\":1,\"networks\":[\"eip155\\u003a84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"schemes\":[\"\\u0065xact\"],\"payTo\":null,\"limits\":[{\"network\":\"eip155:84532\",\"asset\":\"\\u0030x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"maxPerRequest\":\"100000\",\"max\\u0050erDay\":\"1000000\",\"askAbove\":\"50000\"}],\"maxPaymentsPerMinute\":30}",
+      "canonical": "{\"limits\":[{\"askAbove\":\"50000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"maxPerDay\":\"1000000\",\"maxPerRequest\":\"100000\",\"network\":\"eip155:84532\"}],\"maxPaymentsPerMinute\":30,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"schemes\":[\"exact\"],\"version\":1}",
+      "policyHash": "sha256:e51c91f230ca7592eb531bd3d9ce13248b40b2dc140ddaad16a0833f7e5d35ba"
+    },
+    {
+      "name": "one amount changed: a new hash",
+      "json": "{\n  \"version\": 1,\n  \"networks\": [\"eip155:84532\", \"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\n  \"schemes\": [\"exact\"],\n  \"payTo\": null,\n  \"limits\": [\n    {\n      \"network\": \"eip155:84532\",\n      \"asset\": \"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\n      \"maxPerRequest\": \"100001\",\n      \"maxPerDay\": \"1000000\",\n      \"askAbove\": \"50000\"\n    }\n  ],\n  \"maxPaymentsPerMinute\": 30\n}",
+      "canonical": "{\"limits\":[{\"askAbove\":\"50000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"maxPerDay\":\"1000000\",\"maxPerRequest\":\"100001\",\"network\":\"eip155:84532\"}],\"maxPaymentsPerMinute\":30,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"schemes\":[\"exact\"],\"version\":1}",
+      "policyHash": "sha256:48f186f1f9d3ea488c64d59309a75b9202b19cd1c94876f58b441b8b84ab0dd6"
+    },
+    {
+      "name": "two rules, payTo allowlist, allowHttp",
+      "json": "{\"version\":1,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"schemes\":[\"exact\"],\"payTo\":[\"0x1111111111111111111111111111111111111111\",\"9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM\"],\"limits\":[{\"network\":\"eip155:*\",\"asset\":\"*\",\"maxPerRequest\":\"1000\"},{\"network\":\"solana:*\",\"asset\":\"4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU\",\"maxPerRequest\":\"200000\",\"askAbove\":\"150000\"}],\"maxPaymentsPerMinute\":120,\"allowHttp\":true}",
+      "canonical": "{\"allowHttp\":true,\"limits\":[{\"asset\":\"*\",\"maxPerRequest\":\"1000\",\"network\":\"eip155:*\"},{\"askAbove\":\"150000\",\"asset\":\"4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU\",\"maxPerRequest\":\"200000\",\"network\":\"solana:*\"}],\"maxPaymentsPerMinute\":120,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"payTo\":[\"0x1111111111111111111111111111111111111111\",\"9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM\"],\"schemes\":[\"exact\"],\"version\":1}",
+      "policyHash": "sha256:be5c7e4aad992abf68b2b4eebb2eeb863a416ffe69f1a79b030d9ac507a3f2b1"
+    },
+    {
+      "name": "the same two rules in the other order: a new hash",
+      "json": "{\"version\":1,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"schemes\":[\"exact\"],\"payTo\":[\"0x1111111111111111111111111111111111111111\",\"9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM\"],\"limits\":[{\"network\":\"solana:*\",\"asset\":\"4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU\",\"maxPerRequest\":\"200000\",\"askAbove\":\"150000\"},{\"network\":\"eip155:*\",\"asset\":\"*\",\"maxPerRequest\":\"1000\"}],\"maxPaymentsPerMinute\":120,\"allowHttp\":true}",
+      "canonical": "{\"allowHttp\":true,\"limits\":[{\"askAbove\":\"150000\",\"asset\":\"4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU\",\"maxPerRequest\":\"200000\",\"network\":\"solana:*\"},{\"asset\":\"*\",\"maxPerRequest\":\"1000\",\"network\":\"eip155:*\"}],\"maxPaymentsPerMinute\":120,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"payTo\":[\"0x1111111111111111111111111111111111111111\",\"9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM\"],\"schemes\":[\"exact\"],\"version\":1}",
+      "policyHash": "sha256:6a9de4c8ae61533de5b84472ac11f6f0049f59aa47831531c18c3be43f801d7f"
+    },
+    {
+      "name": "non-ASCII strings, escaped",
+      "json": "{\"version\":1,\"networks\":[\"eip155:84532\",\"test:r\\u00e9seau-\\u20ac\"],\"payTo\":[\"Z\\u00fcrich-\\ud83d\\ude00\"],\"limits\":[{\"network\":\"eip155:84532\",\"asset\":\"\\u00fcn\\u00efc\\u00f8d\\u00e9-\\u20ac-\\ud83d\\ude00\",\"maxPerRequest\":\"1\"}]}",
+      "canonical": "{\"limits\":[{\"asset\":\"ünïcødé-€-😀\",\"maxPerRequest\":\"1\",\"network\":\"eip155:84532\"}],\"networks\":[\"eip155:84532\",\"test:réseau-€\"],\"payTo\":[\"Zürich-😀\"],\"version\":1}",
+      "policyHash": "sha256:5a572de20b914761395553600d3e0606627cfdbdf63f743eb27eb220496515d0"
+    },
+    {
+      "name": "the same non-ASCII strings, written as UTF-8",
+      "json": "{\"version\":1,\"networks\":[\"eip155:84532\",\"test:réseau-€\"],\"payTo\":[\"Zürich-😀\"],\"limits\":[{\"network\":\"eip155:84532\",\"asset\":\"ünïcødé-€-😀\",\"maxPerRequest\":\"1\"}]}",
+      "canonical": "{\"limits\":[{\"asset\":\"ünïcødé-€-😀\",\"maxPerRequest\":\"1\",\"network\":\"eip155:84532\"}],\"networks\":[\"eip155:84532\",\"test:réseau-€\"],\"payTo\":[\"Zürich-😀\"],\"version\":1}",
+      "policyHash": "sha256:5a572de20b914761395553600d3e0606627cfdbdf63f743eb27eb220496515d0"
+    },
+    {
+      "name": "the smallest policy: no networks, no limits",
+      "json": "{\"version\":1,\"networks\":[],\"limits\":[]}",
+      "canonical": "{\"limits\":[],\"networks\":[],\"version\":1}",
+      "policyHash": "sha256:a681b683ba479931e0a1674ceacac4fab47a3153d1f481de97614f1cd0c66393"
+    },
+    {
+      "name": "the section 3 policy built in code: its minimal document (defaults left out)",
+      "json": "{\"version\":1,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"limits\":[{\"network\":\"eip155:84532\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"maxPerRequest\":\"100000\",\"maxPerDay\":\"1000000\",\"askAbove\":\"50000\"}],\"maxPaymentsPerMinute\":30}",
+      "canonical": "{\"limits\":[{\"askAbove\":\"50000\",\"asset\":\"0x036CbD53842c5426634e7929541eC2318f3dCF7e\",\"maxPerDay\":\"1000000\",\"maxPerRequest\":\"100000\",\"network\":\"eip155:84532\"}],\"maxPaymentsPerMinute\":30,\"networks\":[\"eip155:84532\",\"solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1\"],\"version\":1}",
+      "policyHash": "sha256:a99c48eda83692b32294deb8bfc5f2053dca15d056f0ed488bf1d316a4f1d596"
+    }
+  ],
+  "jcs": [
+    {
+      "name": "RFC 8785 section 3.2.2 example: strings and literals",
+      "json": "{\"string\": \"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\", \"literals\": [null, true, false]}",
+      "canonical": "{\"literals\":[null,true,false],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+    },
+    {
+      "name": "integers in any spelling",
+      "json": "[1, 1.0, 1e0, 1E+0, 10E-1, 100e-2, 0.1e1, -0, 0.0, -0.0, 1e2, 30, -30]",
+      "canonical": "[1,1,1,1,1,1,1,0,0,0,100,30,-30]"
+    },
+    {
+      "name": "the largest safe integers",
+      "json": "[9007199254740991, -9007199254740991, 9007199254740991.0, 9.007199254740991e15]",
+      "canonical": "[9007199254740991,-9007199254740991,9007199254740991,9007199254740991]"
+    },
+    {
+      "name": "member names sorted by UTF-16 code units",
+      "json": "{\"\\ufb01\": 1, \"\\ud83d\\ude00\": 2, \"\\u20ac\": 3, \"a\": 4, \"A\": 5, \"10\": 6, \"2\": 7, \"1\": 8, \"\": 9, \"aa\": 10, \"a\\u0000\": 11}",
+      "canonical": "{\"\":9,\"1\":8,\"10\":6,\"2\":7,\"A\":5,\"a\":4,\"a\\u0000\":11,\"aa\":10,\"€\":3,\"😀\":2,\"ﬁ\":1}"
+    },
+    {
+      "name": "string escapes: only quote, backslash and U+0000 to U+001F",
+      "json": "[\"\\\" \\\\ \\/ \\b \\f \\n \\r \\t\", \"\\u0000\\u0001\\u001f\\u0020\\u007f\\u0080\", \"\\u2028\\u2029\", \"\\ud83d\\ude00 \\u00e9 é 😀\"]",
+      "canonical": "[\"\\\" \\\\ / \\b \\f \\n \\r \\t\",\"\\u0000\\u0001\\u001f \",\"  \",\"😀 é é 😀\"]"
+    },
+    {
+      "name": "nested arrays and empty containers",
+      "json": "[[], {}, [[[]]], [{\"b\": [1, [2, [3, []]]], \"a\": {\"c\": {}}}], \"\", true, false, null]",
+      "canonical": "[[],{},[[[]]],[{\"a\":{\"c\":{}},\"b\":[1,[2,[3,[]]]]}],\"\",true,false,null]"
+    },
+    {
+      "name": "null members are kept by JCS itself (only the policy hash drops them)",
+      "json": "{\"b\": null, \"a\": [null, {\"c\": null}]}",
+      "canonical": "{\"a\":[null,{\"c\":null}],\"b\":null}"
+    }
+  ],
+  "jcsRejects": [
+    {
+      "name": "a fraction",
+      "json": "{\"maxPaymentsPerMinute\": 1.5}"
+    },
+    {
+      "name": "a small fraction",
+      "json": "[2.5e-1]"
+    },
+    {
+      "name": "2^53 is past the safe integers",
+      "json": "[9007199254740992]"
+    },
+    {
+      "name": "-2^53 is past the safe integers",
+      "json": "[-9007199254740992]"
+    },
+    {
+      "name": "a number too large for a double",
+      "json": "[1e400]"
+    },
+    {
+      "name": "NaN is not JSON",
+      "json": "[NaN]"
+    },
+    {
+      "name": "a lone high surrogate",
+      "json": "[\"\\ud800\"]"
+    },
+    {
+      "name": "a lone low surrogate",
+      "json": "[\"a\\udc00b\"]"
+    }
+  ]
+}

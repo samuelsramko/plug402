@@ -82,6 +82,16 @@ pub struct Receipt {
     pub status: ReceiptStatus,
     /// Transaction hash or Solana signature, when the server reported one.
     pub transaction: Option<String>,
+    /// The policy the payment was decided under: `"sha256:"` and the hex SHA-256
+    /// of its canonical JSON (spec §4.1). Set on every receipt plug402 writes;
+    /// `None` on receipts written by plug402 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_hash: Option<String>,
+    /// The limit rule that decided, `limits[i]` (zero-based index in the
+    /// policy's `limits`, spec §4); for `ask`, the rule of the decision made
+    /// again after the human approved. `None` on receipts written by plug402 0.1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 impl Receipt {

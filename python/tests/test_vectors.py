@@ -131,10 +131,20 @@ def test_selection_core(case: dict[str, Any]) -> None:
     got = [{"index": i, "decision": d.decision, "reason": d.reason} for i, d in enumerate(decisions)]
     assert got == exp["entries"]
 
+    def receipt_fields(index: int, decision: Decision, approved_by: str) -> dict[str, Any]:
+        return {
+            "index": index,
+            "decision": decision.decision,
+            "approvedBy": approved_by,
+            "policyHash": policy.policy_hash,
+            "rule": decision.rule_ref,
+        }
+
     choice = choose(decisions)
     approval_request, outcome, paid = None, "deny", None
     if choice.action == "pay":
-        outcome, paid = "pay", {"index": choice.index, "decision": "allow", "approvedBy": "policy"}
+        assert choice.index is not None
+        outcome, paid = "pay", receipt_fields(choice.index, decisions[choice.index], "policy")
     elif choice.action == "ask" and case["approval"] != "absent":
         req = decisions[choice.index].requirement  # type: ignore[index]
         assert req is not None
@@ -147,7 +157,14 @@ def test_selection_core(case: dict[str, Any]) -> None:
             "origin": case["origin"],
         }
         if case["approval"] == "approve":
-            outcome, paid = "pay", {"index": choice.index, "decision": "ask", "approvedBy": "human"}
+            # Decided again after approval (spec 3.2 step 3); the receipt records this decision.
+            assert choice.index is not None
+            again = policy.decide(
+                case["accepts"][choice.index],
+                _state_for(case)(req.network or "", req.asset),
+                case["x402Version"],
+            )
+            outcome, paid = "pay", receipt_fields(choice.index, again, "human")
     assert (approval_request, outcome, paid) == (exp["approvalRequest"], exp["outcome"], exp.get("paid"))
 
 
@@ -219,6 +236,8 @@ def test_selection_end_to_end(case: dict[str, Any]) -> None:
                 assert (sent["scheme"], sent["network"]) == (paid["scheme"], paid["network"])
             (new,) = [r for r in ledger.receipts() if r.origin == case["origin"]]
             assert (new.decision, new.approved_by) == (exp["paid"]["decision"], exp["paid"]["approvedBy"])
+            assert (new.policy_hash, new.rule) == (exp["paid"]["policyHash"], exp["paid"]["rule"])
+            assert auth.engine.policy.policy_hash == exp["paid"]["policyHash"]
     assert [_approval_dict(a) for a in asked] == ([exp["approvalRequest"]] if exp["approvalRequest"] else [])
 
 

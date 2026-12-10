@@ -111,6 +111,24 @@ class LedgerTest {
     }
 
     @Test
+    fun `policyHash and rule round-trip, and receipts written by 0_1 still load and count`(@TempDir dir: Path) {
+        val path = dir.resolve("r.jsonl")
+        val old = receipt("old", amount = "100", status = ReceiptStatus.SETTLED)
+        // A line as plug402 0.1 wrote it: neither field.
+        assertTrue(!old.toJson().contains("policyHash") && !old.toJson().contains("\"rule\""))
+        Files.write(path, (old.toJson() + "\n").toByteArray())
+        val hash = "sha256:" + "ab".repeat(32)
+        val new = receipt("new", amount = "5").copy(policyHash = hash, rule = "limits[1]")
+        JsonlFileLedger(path).record(new)
+        assertTrue(new.toJson().endsWith(""""transaction":null,"policyHash":"$hash","rule":"limits[1]"}"""))
+        val reopened = JsonlFileLedger(path).receipts()
+        assertEquals(listOf(null to null, hash to "limits[1]"), reopened.map { it.policyHash to it.rule })
+        assertEquals("limits[1]", reopened[1].copy(status = ReceiptStatus.SETTLED).rule)
+        val state = LedgerState.of(reopened, "eip155:84532", "0x036CbD53842c5426634e7929541eC2318f3dCF7e", Instant.parse("2026-11-30T12:00:30Z"))
+        assertEquals(BigInteger("105"), state.spentToday)
+    }
+
+    @Test
     fun `receipt without transaction serializes null explicitly`() {
         assertTrue(receipt("x").toJson().endsWith("\"transaction\":null}"))
         assertNull(Receipt.fromJson(receipt("x").toJson()).transaction)

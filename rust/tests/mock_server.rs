@@ -473,6 +473,8 @@ async fn v2_evm_paid_retry() {
     assert_eq!(receipt.network, "eip155:84532");
     assert_eq!(receipt.amount, "10000");
     assert_eq!(receipt.x402_version, 2);
+    assert_eq!(receipt.policy_hash, Some(policy().policy_hash().unwrap()));
+    assert_eq!(receipt.rule.as_deref(), Some("limits[0]"));
     assert_minimal(&receipt, &h);
     assert_eq!(h.receipts(), vec![receipt]);
 }
@@ -517,6 +519,7 @@ async fn v2_svm_paid_retry() {
     assert_eq!(receipt.status, ReceiptStatus::Settled);
     assert_eq!(receipt.transaction.as_deref(), Some(SOL_TX));
     assert_eq!(receipt.network, DEVNET);
+    assert_eq!(receipt.rule.as_deref(), Some("limits[1]"));
     assert_eq!(h.sol_calls.load(Ordering::SeqCst), 1);
     assert_eq!(h.evm_calls.load(Ordering::SeqCst), 0);
     assert_minimal(&receipt, &h);
@@ -670,6 +673,8 @@ async fn ask_calls_the_approval_callback() {
     let receipt = response.extensions().get::<Receipt>().cloned().unwrap();
     assert_eq!(receipt.decision, ReceiptDecision::Ask);
     assert_eq!(receipt.approved_by, ApprovedBy::Human);
+    assert_eq!(receipt.policy_hash, Some(policy().policy_hash().unwrap()));
+    assert_eq!(receipt.rule.as_deref(), Some("limits[0]"));
     let asked = asked.lock().unwrap().clone();
     assert_eq!(
         asked,

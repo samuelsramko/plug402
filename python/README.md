@@ -147,8 +147,11 @@ for receipt in auth.ledger.receipts():
 ```json
 {"v":1,"id":"…","ts":"2026-11-30T12:00:00.000Z","origin":"https://api.example.com","network":"eip155:84532",
  "asset":"0x036C…","amount":"10000","payTo":"0x…","scheme":"exact","x402Version":2,
- "decision":"allow","approvedBy":"policy","status":"settled","transaction":"0x…"}
+ "decision":"allow","approvedBy":"policy","status":"settled","transaction":"0x…",
+ "policyHash":"sha256:e51c…35ba","rule":"limits[0]"}
 ```
+
+`policyHash` (`Receipt.policy_hash`) is the policy the payment was decided under: `"sha256:"` and the SHA-256 of the policy document's RFC 8785 canonical JSON, `null` members dropped (spec 4.1), computed once when the policy is loaded (`Policy.policy_hash`). `rule` is the limit rule that decided, `limits[i]` (zero-based): for `allow` the rule the payment stayed within, for `ask` the rule whose `askAbove` it crossed, from the decision made again after the human approved. With both, any payment can be replayed to the rule that let it through. Receipts written by plug402 0.1 have neither field (`None`).
 
 A receipt is written `pending` before the paid request is sent, so concurrent requests count it against the limits. Then:
 

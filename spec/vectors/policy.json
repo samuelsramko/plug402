@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "description": "plug402 spend-policy decision vectors; see spec/README.md section 3.1",
+  "description": "plug402 spend-policy decision vectors; see spec/README.md section 3.1. expected.rule is the limit rule steps 5 to 9 used, \"limits[i]\" (zero-based index in policy.limits), or null when the answer comes before step 5.",
   "cases": [
     {
       "name": "allow within policy",
@@ -49,7 +49,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -99,7 +100,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "scheme-not-allowed"
+        "reason": "scheme-not-allowed",
+        "rule": null
       }
     },
     {
@@ -146,7 +148,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -196,7 +199,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "network-not-allowed"
+        "reason": "network-not-allowed",
+        "rule": null
       }
     },
     {
@@ -248,7 +252,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "payto-not-allowed"
+        "reason": "payto-not-allowed",
+        "rule": null
       }
     },
     {
@@ -300,7 +305,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -350,7 +356,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "no-limit"
+        "reason": "no-limit",
+        "rule": null
       }
     },
     {
@@ -387,7 +394,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "no-limit"
+        "reason": "no-limit",
+        "rule": null
       }
     },
     {
@@ -437,7 +445,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "over-per-request"
+        "reason": "over-per-request",
+        "rule": "limits[0]"
       }
     },
     {
@@ -487,7 +496,8 @@
       },
       "expected": {
         "decision": "ask",
-        "reason": "needs-approval"
+        "reason": "needs-approval",
+        "rule": "limits[0]"
       }
     },
     {
@@ -537,7 +547,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "over-daily"
+        "reason": "over-daily",
+        "rule": "limits[0]"
       }
     },
     {
@@ -587,7 +598,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -637,7 +649,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "rate-limited"
+        "reason": "rate-limited",
+        "rule": "limits[0]"
       }
     },
     {
@@ -687,7 +700,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -737,7 +751,8 @@
       },
       "expected": {
         "decision": "ask",
-        "reason": "needs-approval"
+        "reason": "needs-approval",
+        "rule": "limits[0]"
       }
     },
     {
@@ -787,7 +802,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -836,7 +852,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[1]"
       }
     },
     {
@@ -885,7 +902,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "no-limit"
+        "reason": "no-limit",
+        "rule": null
       }
     },
     {
@@ -936,7 +954,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "payto-not-allowed"
+        "reason": "payto-not-allowed",
+        "rule": null
       }
     },
     {
@@ -991,7 +1010,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "over-per-request"
+        "reason": "over-per-request",
+        "rule": "limits[0]"
       }
     },
     {
@@ -1035,7 +1055,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -1078,7 +1099,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "over-per-request"
+        "reason": "over-per-request",
+        "rule": "limits[0]"
       }
     },
     {
@@ -1128,7 +1150,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "scheme-not-allowed"
+        "reason": "scheme-not-allowed",
+        "rule": null
       }
     },
     {
@@ -1178,7 +1201,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "over-daily"
+        "reason": "over-daily",
+        "rule": "limits[0]"
       }
     },
     {
@@ -1228,7 +1252,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "invalid-requirement"
+        "reason": "invalid-requirement",
+        "rule": null
       }
     },
     {
@@ -1278,7 +1303,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "invalid-requirement"
+        "reason": "invalid-requirement",
+        "rule": null
       }
     },
     {
@@ -1327,7 +1353,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "invalid-requirement"
+        "reason": "invalid-requirement",
+        "rule": null
       }
     },
     {
@@ -1380,7 +1407,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -1433,7 +1461,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "over-per-request"
+        "reason": "over-per-request",
+        "rule": "limits[0]"
       }
     },
     {
@@ -1486,7 +1515,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "network-not-allowed"
+        "reason": "network-not-allowed",
+        "rule": null
       }
     },
     {
@@ -1537,7 +1567,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "unsupported"
+        "reason": "unsupported",
+        "rule": null
       }
     },
     {
@@ -1588,7 +1619,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -1639,7 +1671,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "scheme-not-allowed"
+        "reason": "scheme-not-allowed",
+        "rule": null
       }
     },
     {
@@ -1688,7 +1721,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "invalid-requirement"
+        "reason": "invalid-requirement",
+        "rule": null
       }
     },
     {
@@ -1738,7 +1772,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "invalid-requirement"
+        "reason": "invalid-requirement",
+        "rule": null
       }
     },
     {
@@ -1788,7 +1823,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "invalid-requirement"
+        "reason": "invalid-requirement",
+        "rule": null
       }
     },
     {
@@ -1839,7 +1875,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "unsupported"
+        "reason": "unsupported",
+        "rule": null
       }
     },
     {
@@ -1890,7 +1927,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -1947,7 +1985,8 @@
       },
       "expected": {
         "decision": "deny",
-        "reason": "payto-not-allowed"
+        "reason": "payto-not-allowed",
+        "rule": null
       }
     },
     {
@@ -1998,7 +2037,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -2049,7 +2089,8 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[0]"
       }
     },
     {
@@ -2101,7 +2142,166 @@
       },
       "expected": {
         "decision": "allow",
-        "reason": "within-policy"
+        "reason": "within-policy",
+        "rule": "limits[1]"
+      }
+    },
+    {
+      "name": "the rule is the first match: a wildcard rule after two specific ones",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000"
+          },
+          {
+            "network": "*",
+            "asset": "*",
+            "maxPerRequest": "5000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "eip155:84532",
+        "amount": "1000",
+        "asset": "0x000000000000000000000000000000000000dEaD",
+        "payTo": "0x1111111111111111111111111111111111111111",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USDC",
+          "version": "2"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "allow",
+        "reason": "within-policy",
+        "rule": "limits[2]"
+      }
+    },
+    {
+      "name": "ask under the second rule",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000",
+            "askAbove": "150000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+        "amount": "160000",
+        "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+        "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+        }
+      },
+      "state": {
+        "spentToday": "0",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "ask",
+        "reason": "needs-approval",
+        "rule": "limits[1]"
+      }
+    },
+    {
+      "name": "a deny after step 4 names its rule too: over the daily budget of the second rule",
+      "policy": {
+        "version": 1,
+        "networks": [
+          "eip155:84532",
+          "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1"
+        ],
+        "schemes": [
+          "exact"
+        ],
+        "payTo": null,
+        "limits": [
+          {
+            "network": "eip155:84532",
+            "asset": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+            "maxPerRequest": "100000",
+            "maxPerDay": "1000000",
+            "askAbove": "50000"
+          },
+          {
+            "network": "solana:*",
+            "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+            "maxPerRequest": "200000",
+            "maxPerDay": "100000"
+          }
+        ],
+        "maxPaymentsPerMinute": 3
+      },
+      "x402Version": 2,
+      "requirement": {
+        "scheme": "exact",
+        "network": "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1",
+        "amount": "150000",
+        "asset": "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+        "payTo": "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "feePayer": "2wKupLR9q6wXYppw8Gr2NvWxKBUqm4PPJKkQfoxHDBg4"
+        }
+      },
+      "state": {
+        "spentToday": "95000",
+        "paymentsLastMinute": 0
+      },
+      "expected": {
+        "decision": "deny",
+        "reason": "over-daily",
+        "rule": "limits[1]"
       }
     }
   ]

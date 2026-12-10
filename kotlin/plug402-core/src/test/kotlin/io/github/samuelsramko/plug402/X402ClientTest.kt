@@ -69,6 +69,9 @@ class X402ClientTest {
         assertEquals("https://api.example.com", receipt.origin)
         assertEquals(Decision.ALLOW, receipt.decision)
         assertEquals(ApprovedBy.POLICY, receipt.approvedBy)
+        assertEquals(policy.policyHash, receipt.policyHash)
+        assertEquals(c.policyHash, receipt.policyHash)
+        assertEquals("limits[0]", receipt.rule)
         assertEquals("2026-11-30T12:00:00.000Z", receipt.ts)
 
         val payload = X402Http.decodeHeader(prepared.headerValue).jsonObject
@@ -107,6 +110,62 @@ class X402ClientTest {
         )
         assertEquals(ApprovedBy.HUMAN, prepared.receipt.approvedBy)
         assertEquals(Decision.ASK, prepared.receipt.decision)
+        assertEquals(policy.policyHash, prepared.receipt.policyHash)
+        assertEquals("limits[0]", prepared.receipt.rule)
+    }
+
+    /** Two rules: the first never covers USDC, the second asks above 50000 and caps the day at 100000. */
+    private val secondRuleAsks = SpendPolicy.fromJson(
+        """{"version":1,"networks":["eip155:84532"],"limits":[
+            {"network":"eip155:84532","asset":"0x000000000000000000000000000000000000dEaD","maxPerRequest":"1"},
+            {"network":"eip155:*","asset":"*","maxPerRequest":"100000","maxPerDay":"100000","askAbove":"50000"}]}""",
+    )
+
+    /** While "the human decides", another payment of [amount] lands in [ledger]. */
+    private fun concurrentPayment(ledger: Ledger, amount: String) = ApprovalCallback { req ->
+        ledger.record(
+            Receipt(
+                id = "concurrent", ts = Receipt.formatTs(fixedClock.instant()), origin = "https://other.example",
+                network = req.network, asset = req.asset, amount = amount, payTo = req.payTo, scheme = "exact",
+                x402Version = 2, decision = Decision.ALLOW, approvedBy = ApprovedBy.POLICY, status = ReceiptStatus.PENDING,
+            ),
+        )
+        true
+    }
+
+    @Test
+    fun `the receipt records the rule of the decision made again after approval`() {
+        val ledger = InMemoryLedger()
+        val c = x402Client(secondRuleAsks) {
+            evmSigner(CountingSigner())
+            approval(concurrentPayment(ledger, "30000"))
+            ledger(ledger)
+            clock(fixedClock)
+        }
+        val prepared = c.preparePayment("https://api.example.com/x", required(entry("60000")))
+        assertEquals(Decision.ASK, prepared.receipt.decision)
+        assertEquals(ApprovedBy.HUMAN, prepared.receipt.approvedBy)
+        assertEquals("limits[1]", prepared.receipt.rule)
+        assertEquals(secondRuleAsks.policyHash, prepared.receipt.policyHash)
+        assertEquals(c.policyHash, prepared.receipt.policyHash)
+        assertEquals(listOf("concurrent", prepared.receipt.id), c.ledger.receipts().map { it.id })
+    }
+
+    @Test
+    fun `an approved payment over the limit when decided again is refused`() {
+        val ledger = InMemoryLedger()
+        val signer = CountingSigner()
+        val c = x402Client(secondRuleAsks) {
+            evmSigner(signer)
+            approval(concurrentPayment(ledger, "50000")) // 50000 + 60000 > maxPerDay 100000
+            ledger(ledger)
+            clock(fixedClock)
+        }
+        val e = assertFailsWith<PaymentDenied> { c.preparePayment("https://api.example.com/x", required(entry("60000"))) }
+        assertEquals(Reason.OVER_DAILY, e.entries.single().reason)
+        assertEquals(1, e.entries.single().ruleIndex)
+        assertEquals(listOf("concurrent"), c.ledger.receipts().map { it.id })
+        assertEquals(0, signer.calls.get())
     }
 
     @Test

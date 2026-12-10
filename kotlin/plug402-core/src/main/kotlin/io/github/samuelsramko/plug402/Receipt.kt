@@ -1,6 +1,8 @@
 package io.github.samuelsramko.plug402
 
 import io.github.samuelsramko.plug402.internal.PlugJson
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.Instant
@@ -37,6 +39,7 @@ public enum class ReceiptStatus {
  * One payment (spec 4). Minimal by design: the origin only (never the URL, query, headers or
  * body), and never keys, signatures or the payment payload.
  */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 public data class Receipt(
     val v: Int = 1,
@@ -60,6 +63,20 @@ public data class Receipt(
     val status: ReceiptStatus,
     /** Transaction hash or Solana signature from the settlement response, or null. */
     val transaction: String? = null,
+    /**
+     * The policy the payment was decided under: `"sha256:"` and the hex SHA-256 of its canonical
+     * JSON (spec 4.1). Set on every receipt plug402 writes; null on receipts written by 0.1
+     * (and then left out of the JSON).
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val policyHash: String? = null,
+    /**
+     * The limit rule that decided, `limits[i]` (zero-based index in the policy's `limits`, spec 4);
+     * for `ask`, the rule of the decision made again after the human approved. Null on receipts
+     * written by plug402 0.1 (and then left out of the JSON).
+     */
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val rule: String? = null,
 ) {
     /** [ts] as an [Instant]. */
     public val instant: Instant

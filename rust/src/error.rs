@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::ledger::LedgerError;
-use crate::policy::Reason;
+use crate::policy::{PolicyError, Reason};
 use crate::types::SettleResponse;
 
 /// A refused payment (spec §3.2, step 4): nothing was signed. Carries, for every
@@ -69,6 +69,9 @@ pub enum Error {
     /// The receipt ledger failed. With an unreadable ledger the budget cannot be
     /// checked, so nothing is paid.
     Ledger(LedgerError),
+    /// The spend policy cannot be hashed for the receipts (spec §4.1): it holds a
+    /// number outside the schema. Nothing is paid.
+    InvalidPolicy(PolicyError),
 }
 
 impl fmt::Display for Error {
@@ -89,6 +92,7 @@ impl fmt::Display for Error {
                 "the request body cannot be cloned, so it cannot be retried with a payment",
             ),
             Error::Ledger(e) => e.fmt(f),
+            Error::InvalidPolicy(e) => e.fmt(f),
         }
     }
 }
@@ -98,6 +102,7 @@ impl std::error::Error for Error {
         match self {
             Error::Denied(d) => Some(d),
             Error::Ledger(e) => Some(e),
+            Error::InvalidPolicy(e) => Some(e),
             _ => None,
         }
     }

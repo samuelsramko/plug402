@@ -3,6 +3,7 @@
  * per-entry decision table (section 3.1) and the choice among `accepts`
  * (section 3.2). Pure functions, no I/O.
  */
+import { documentHash } from "./hash.js";
 
 /** A limit rule (spec section 3). Amounts are decimal strings in atomic units. */
 export interface LimitRule {
@@ -60,6 +61,12 @@ export interface PolicyState {
 export interface DecisionResult {
   readonly decision: Decision;
   readonly reason: PolicyReason;
+  /**
+   * Index in `policy.limits` of the limit rule steps 5 to 9 checked the payment
+   * against (the first rule matching its network and asset); absent when the
+   * answer came before step 5. Receipts record it as `limits[i]` (spec section 4).
+   */
+  readonly ruleIndex?: number;
 }
 
 /** A requirement after mapping v1 fields to v2 names. */
@@ -191,8 +198,8 @@ export function parsePolicy(input: unknown): Policy {
 
   if (value.maxPaymentsPerMinute !== undefined) {
     const n = value.maxPaymentsPerMinute;
-    if (typeof n !== "number" || !Number.isInteger(n) || n < 1) {
-      throw new PolicyError("must be an integer >= 1", "$.maxPaymentsPerMinute");
+    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1) {
+      throw new PolicyError("must be an integer from 1 to 9007199254740991", "$.maxPaymentsPerMinute");
     }
     policy.maxPaymentsPerMinute = n;
   }
@@ -201,6 +208,20 @@ export function parsePolicy(input: unknown): Policy {
     policy.allowHttp = value.allowHttp;
   }
   return Object.freeze(policy);
+}
+
+/**
+ * The policy hash (spec section 4.1): `"sha256:"` and the hex SHA-256 of the
+ * RFC 8785 form of the validated policy document, `null` members dropped.
+ * Accepts what {@link parsePolicy} accepts; receipts record it as `policyHash`.
+ */
+export function policyHash(input: unknown): string {
+  const policy = parsePolicy(input);
+  try {
+    return documentHash(policy);
+  } catch (error) {
+    throw new PolicyError(error instanceof Error ? error.message : String(error), "$");
+  }
 }
 
 /** True when the network (CAIP-2) uses EVM addresses, which compare case-insensitively. */
@@ -285,11 +306,17 @@ function networkMatches(pattern: string, network: string): boolean {
   return pattern === network;
 }
 
-/** The first limit rule matching the requirement's network and asset (spec section 3). */
-export function findLimit(policy: Policy, network: string, asset: string): LimitRule | undefined {
-  return policy.limits.find(
+/** Index of the first limit rule matching the requirement's network and asset, or -1 (spec section 3). */
+export function findLimitIndex(policy: Policy, network: string, asset: string): number {
+  return policy.limits.findIndex(
     rule => networkMatches(rule.network, network) && (rule.asset === "*" || sameAddress(network, rule.asset, asset)),
   );
+}
+
+/** The first limit rule matching the requirement's network and asset (spec section 3). */
+export function findLimit(policy: Policy, network: string, asset: string): LimitRule | undefined {
+  const index = findLimitIndex(policy, network, asset);
+  return index < 0 ? undefined : policy.limits[index];
 }
 
 type StateSource = PolicyState | ((requirement: NormalizedRequirement & { network: string }) => PolicyState);
@@ -318,21 +345,22 @@ export function decideNormalized(
   ) {
     return { decision: "deny", reason: "payto-not-allowed" };
   }
-  const rule = findLimit(policy, network, r.asset);
+  const ruleIndex = findLimitIndex(policy, network, r.asset);
+  const rule = policy.limits[ruleIndex];
   if (rule === undefined) return { decision: "deny", reason: "no-limit" };
-  if (r.amount > BigInt(rule.maxPerRequest)) return { decision: "deny", reason: "over-per-request" };
+  if (r.amount > BigInt(rule.maxPerRequest)) return { decision: "deny", reason: "over-per-request", ruleIndex };
 
   const s = typeof state === "function" ? state({ ...r, network }) : state;
   if (rule.maxPerDay !== undefined && BigInt(s.spentToday) + r.amount > BigInt(rule.maxPerDay)) {
-    return { decision: "deny", reason: "over-daily" };
+    return { decision: "deny", reason: "over-daily", ruleIndex };
   }
   if (policy.maxPaymentsPerMinute !== undefined && s.paymentsLastMinute >= policy.maxPaymentsPerMinute) {
-    return { decision: "deny", reason: "rate-limited" };
+    return { decision: "deny", reason: "rate-limited", ruleIndex };
   }
   if (rule.askAbove !== undefined && r.amount > BigInt(rule.askAbove)) {
-    return { decision: "ask", reason: "needs-approval" };
+    return { decision: "ask", reason: "needs-approval", ruleIndex };
   }
-  return { decision: "allow", reason: "within-policy" };
+  return { decision: "allow", reason: "within-policy", ruleIndex };
 }
 
 /**
@@ -347,6 +375,8 @@ export interface EntryResult {
   readonly index: number;
   readonly decision: Decision;
   readonly reason: Reason;
+  /** As in {@link DecisionResult}: the limit rule the policy decided this entry with. */
+  readonly ruleIndex?: number;
   /** Free text for `unsupported` from the client check (e.g. "no signer for solana"). */
   readonly detail?: string;
 }

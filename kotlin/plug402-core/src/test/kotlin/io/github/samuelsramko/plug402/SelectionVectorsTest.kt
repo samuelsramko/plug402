@@ -117,6 +117,9 @@ class SelectionVectorsTest {
                 assertEquals(paid["index"]!!.jsonPrimitive.int, prepared.index, "paid index")
                 assertEquals(paid["decision"]!!.jsonPrimitive.content, prepared.receipt.decision.code, "paid decision")
                 assertEquals(paid["approvedBy"]!!.jsonPrimitive.content, prepared.receipt.approvedBy.name.lowercase(), "approvedBy")
+                assertEquals(paid["policyHash"]!!.jsonPrimitive.content, prepared.receipt.policyHash, "policyHash")
+                assertEquals(paid["policyHash"]!!.jsonPrimitive.content, client.policyHash, "client policyHash")
+                assertEquals(paid["rule"]!!.jsonPrimitive.content, prepared.receipt.rule, "rule")
                 assertEquals(ReceiptStatus.PENDING, client.ledger.receipts().last().status)
             }
             "deny" -> {

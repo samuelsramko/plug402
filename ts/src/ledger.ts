@@ -26,6 +26,18 @@ export interface Receipt {
   readonly status: ReceiptStatus;
   /** Transaction hash or signature from the settlement response, or null. */
   readonly transaction: string | null;
+  /**
+   * The policy the payment was decided under: `"sha256:"` and the hex SHA-256 of
+   * its canonical JSON (spec section 4.1). Set on every receipt plug402 writes;
+   * absent on receipts written by plug402 0.1.
+   */
+  readonly policyHash?: string;
+  /**
+   * The limit rule that decided, `limits[i]` (zero-based index in the policy's
+   * `limits`; spec section 4). For `ask`, the rule of the decision made again
+   * after the human approved. Absent on receipts written by plug402 0.1.
+   */
+  readonly rule?: string;
 }
 
 /**
@@ -65,12 +77,20 @@ const RECEIPT_KEYS = [
   "approvedBy",
   "status",
   "transaction",
+  "policyHash",
+  "rule",
 ] as const;
 
-/** Copies only the spec's receipt fields, in the spec's order. */
+/** Fields a receipt written by plug402 0.1 does not have. */
+const OPTIONAL_KEYS: ReadonlySet<string> = new Set(["policyHash", "rule"]);
+
+/** Copies only the spec's receipt fields, in the spec's order (optional ones only when set). */
 export function toReceiptJson(receipt: Receipt): Receipt {
   const out: Record<string, unknown> = {};
-  for (const key of RECEIPT_KEYS) out[key] = receipt[key];
+  for (const key of RECEIPT_KEYS) {
+    if (OPTIONAL_KEYS.has(key) && receipt[key] === undefined) continue;
+    out[key] = receipt[key];
+  }
   return out as unknown as Receipt;
 }
 

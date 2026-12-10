@@ -9,10 +9,12 @@ export {
   decide,
   decideNormalized,
   findLimit,
+  findLimitIndex,
   isAmount,
   isInsecureOrigin,
   normalizeRequirement,
   parsePolicy,
+  policyHash,
   PolicyError,
   sameAddress,
   selectRequirement,
@@ -51,3 +53,4 @@ export {
   type WrapFetchOptions,
 } from "./fetch.js";
 export { loadPolicy } from "./load.js";
+export { canonicalJson, sha256Hex } from "./hash.js";
