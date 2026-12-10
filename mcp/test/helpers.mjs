@@ -105,6 +105,11 @@ export function jsonOf(result) {
   return undefined;
 }
 
+/**
+ * A receipt's fields in the spec's order (spec section 4): exactly these, no more. The receipts
+ * the server returns are plug402's own (`toReceiptJson`), so this list follows the spec: when the
+ * spec adds a field, add it here.
+ */
 export const SPEC_RECEIPT_KEYS = [
   "v",
   "id",
@@ -120,4 +125,6 @@ export const SPEC_RECEIPT_KEYS = [
   "approvedBy",
   "status",
   "transaction",
+  "policyHash",
+  "rule",
 ];

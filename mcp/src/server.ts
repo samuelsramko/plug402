@@ -705,8 +705,8 @@ export function createPlug402Mcp(options: Plug402McpOptions): Plug402Mcp {
         title: "Recent payment receipts",
         description:
           "List recent plug402 payment receipts, newest first: amount, asset, network, recipient, the origin " +
-          "(scheme, host and port only, never the full URL), who approved it (policy or a person), and the settlement " +
-          "status and transaction. Read-only; pays nothing.",
+          "(scheme, host and port only, never the full URL), who approved it (policy or a person), the settlement " +
+          "status and transaction, and the hash of the spend policy and the limit rule that decided it. Read-only; pays nothing.",
         inputSchema: z.object({
           limit: z.number().int().min(1).max(100).optional().describe("How many receipts to return, 1 to 100. Default 20."),
         }),

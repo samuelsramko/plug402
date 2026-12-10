@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { JsonlLedger, MemoryLedger } from "plug402";
+import { JsonlLedger, MemoryLedger, policyHash } from "plug402";
 import {
   connect,
   createMockX402Server,
@@ -64,6 +64,8 @@ for (const era of ERAS) {
     assert.equal(summary.amount, "0.01 USDC");
     assert.deepEqual(Object.keys(summary.receipt), SPEC_RECEIPT_KEYS);
     assert.equal(summary.receipt.origin, ORIGIN);
+    assert.equal(summary.receipt.policyHash, policyHash(POLICY));
+    assert.equal(summary.receipt.rule, "limits[0]");
     assert.equal(summary.receipt.approvedBy, "policy");
     assert.equal(summary.receipt.status, "settled");
     assert.match(textOf(result), /"data":"premium"/);
@@ -93,6 +95,7 @@ test("x402 v1 and Solana payments work too (the same plug402 policy)", async () 
   const r2 = await sol.call("pay_fetch", { url: URL_PAID });
   assert.equal(r2.isError, undefined, textOf(r2));
   assert.equal(jsonOf(r2).receipt.network, "solana:EtWTRABZaYq6iMfeYKouRu166VU2xqa1");
+  assert.equal(jsonOf(r2).receipt.rule, "limits[1]", "the rule that matched, not the first one");
   assert.equal(svm.calls, 1);
   assert.equal(sol.x402.state.payers[0], svm.address);
   await sol.close();
@@ -208,6 +211,7 @@ for (const era of ERAS) {
     assert.equal(summary.paid, true);
     assert.equal(summary.receipt.decision, "ask");
     assert.equal(summary.receipt.approvedBy, "human");
+    assert.equal(summary.receipt.rule, "limits[0]");
     assert.equal(summary.receipt.amount, "75000");
     assert.equal(evm.calls, 1);
     assert.equal(x402.state.paidRequests, 1);
@@ -391,10 +395,15 @@ test("receipts: spec fields only, origin without path or query, newest first; th
   for (const receipt of listed.receipts) {
     assert.deepEqual(Object.keys(receipt), SPEC_RECEIPT_KEYS);
     assert.equal(receipt.origin, ORIGIN);
+    assert.equal(receipt.policyHash, policyHash(POLICY));
+    assert.equal(receipt.rule, "limits[0]");
   }
   assert.ok(listed.receipts[0].ts > listed.receipts[1].ts, "newest first");
   assert.equal(jsonOf(await call("receipts", { limit: 1 })).count, 1);
   const stored = readFileSync(file, "utf8");
+  const lines = stored.trim().split("\n").map(line => JSON.parse(line));
+  assert.ok(lines.length >= 2);
+  for (const line of lines) assert.deepEqual(Object.keys(line), SPEC_RECEIPT_KEYS, "every line of the file, pending and settled");
   for (const forbidden of ["premium-data", "second/path", "do-not-store", "secret-query-value", "PAYMENT", "signature"]) {
     assert.ok(!stored.includes(forbidden), `${forbidden} is not stored`);
   }
@@ -427,6 +436,8 @@ test("spend_status: limits, today's spend and what is left, recent payments", as
   assert.deepEqual(sol.usage, [], "no Solana spend today");
   assert.equal(status.recent.length, 1);
   assert.deepEqual(Object.keys(status.recent[0]), SPEC_RECEIPT_KEYS);
+  assert.equal(status.recent[0].policyHash, policyHash(POLICY));
+  assert.equal(status.recent[0].rule, "limits[0]");
   await close();
 });
 
